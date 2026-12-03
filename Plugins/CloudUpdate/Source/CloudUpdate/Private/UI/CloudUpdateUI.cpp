@@ -1,7 +1,9 @@
 #include "UI/CloudUpdateUI.h"
 #include "CloudUpdateSubsystem.h"
+#include "CloudUpdateSettings.h"
 #include "CloudUpdate.h"
 #include "Engine/World.h"
+#include "Misc/PackageName.h"
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
@@ -165,6 +167,75 @@ void UCloudUpdateScreen::PlanReady(bool bSuccess, const FCloudUpdatePlan& Plan, 
  }
  RefreshButtons();
 }
+bool UCloudUpdateScreen::CanStartLocalGame(FName LocalGameMap, const FCloudUpdatePlan& Plan) const
+{
+ if (!BoundSubsystem || BoundSubsystem->IsBusy() || BoundSubsystem->IsSafeModeActive() ||
+  !Plan.bServerUnavailable || Plan.bValid || Plan.bGameUpdateRequired || Plan.bResourceUpdateRequiresGame ||
+  Plan.bRestartRequired || !BoundSubsystem->GetPendingResourceVersion().IsEmpty())
+ {
+  return false;
+ }
+
+#if !WITH_EDITOR
+ if (GetDefault<UCloudUpdateSettings>()->bSelectGameInstanceFromResources &&
+  !BoundSubsystem->GetStartupGameInstanceInfo().StartsWith(TEXT("resource |")))
+ {
+  return false;
+ }
+#endif
+
+ const FString MapPackage = LocalGameMap.ToString();
+ return FPackageName::IsValidLongPackageName(MapPackage) && FPackageName::DoesPackageExist(MapPackage);
+}
+
+void UCloudUpdateScreen::ShowStartupFailure(FName LocalGameMap)
+{
+ const FCloudUpdatePlan Plan = BoundSubsystem ? BoundSubsystem->GetUpdatePlan() : FCloudUpdatePlan();
+ const bool bCanStartLocalGame = CanStartLocalGame(LocalGameMap, Plan);
+ if (UWidget* EnterButton = GetWidgetFromName(TEXT("StartupEnterButton")))
+ {
+  EnterButton->SetVisibility(bCanStartLocalGame ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+ }
+ if (!Plan.bServerUnavailable || Plan.bValid) return;
+
+ PutText(this, TEXT("StartupHeadlineText"), LOCTEXT("OfflineHeadline", "无法连接更新服务器"));
+ FText Detail = LOCTEXT("OfflineMissing", "当前没有可启动的本地游戏。恢复连接后可以重试更新。");
+ if (bCanStartLocalGame)
+ {
+  Detail = LOCTEXT("OfflineAvailable", "可以跳过本次更新，使用已安装的版本进入游戏。");
+ }
+ else if (Plan.bGameUpdateRequired || Plan.bResourceUpdateRequiresGame)
+ {
+  Detail = LOCTEXT("OfflinePackageRequired", "请先通过启动器安装新版游戏。");
+ }
+ else if (Plan.bRestartRequired || !BoundSubsystem->GetPendingResourceVersion().IsEmpty())
+ {
+  Detail = LOCTEXT("OfflineRestartRequired", "本地资源更新等待生效，请退出并重新打开游戏。");
+ }
+ else if (BoundSubsystem->IsSafeModeActive())
+ {
+  Detail = LOCTEXT("OfflineSafeMode", "当前处于安全模式。恢复连接后可以重试更新。");
+ }
+ PutText(this, TEXT("DownloadText"), Detail);
+}
+
+bool UCloudUpdateScreen::BeginOfflineStartup(FName LocalGameMap)
+{
+ UWidget* EnterButton = GetWidgetFromName(TEXT("StartupEnterButton"));
+ if (!EnterButton || !BoundSubsystem || EnterButton->GetVisibility() != ESlateVisibility::Visible) return false;
+ if (!CanStartLocalGame(LocalGameMap, BoundSubsystem->GetUpdatePlan()))
+ {
+  ShowStartupFailure(LocalGameMap);
+  return false;
+ }
+
+ EnterButton->SetVisibility(ESlateVisibility::Collapsed);
+ if (UWidget* Actions = GetWidgetFromName(TEXT("StartupActions"))) Actions->SetVisibility(ESlateVisibility::Collapsed);
+ PutText(this, TEXT("StartupHeadlineText"), LOCTEXT("OfflineEntering", "正在进入本地游戏…"));
+ PutText(this, TEXT("DownloadText"), LOCTEXT("OfflineSkipped", "已跳过本次更新。"));
+ return true;
+}
+
 void UCloudUpdateScreen::UpdateClicked()
 {
  if (!BoundSubsystem || BoundSubsystem->IsBusy()) return;

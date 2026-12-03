@@ -273,6 +273,10 @@ struct CLOUDUPDATE_API FCloudUpdatePlan
 
  UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
  int64 GamePackageBytes = 0;
+
+ /** The plan query could not reach the server to fetch the update index. */
+ UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
+ bool bServerUnavailable = false;
 };
 
 /** Logical download totals across every version in this update session; progress is 0..1. */

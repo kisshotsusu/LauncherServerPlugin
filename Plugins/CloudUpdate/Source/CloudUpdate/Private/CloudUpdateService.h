@@ -168,7 +168,13 @@ private:
 
 	// ---------- HTTP ----------
 	/** @param bAllowLanRetry 请求失败时是否允许改走局域网地址（每个 URL 只兜底一次）。 */
-	void FetchJson(const FString& InUrl, TFunction<void(bool, const TSharedPtr<FJsonObject>&)> InCallback,
+	enum class EFetchJsonResult : uint8
+	{
+		Success,
+		ServerUnavailable,
+		Failed
+	};
+	void FetchJson(const FString& InUrl, TFunction<void(EFetchJsonResult, const TSharedPtr<FJsonObject>&)> InCallback,
 		bool bAllowLanRetry = true);
 	/**
 	 * @param bAllowLanRetry    传输失败时是否改走局域网回退地址（只兜底一次）

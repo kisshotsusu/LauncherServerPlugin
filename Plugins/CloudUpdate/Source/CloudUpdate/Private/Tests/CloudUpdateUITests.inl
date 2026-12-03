@@ -47,6 +47,22 @@ bool FCloudUpdateScreenTest::RunTest(const FString& Parameters)
  if (Check) TestTrue(TEXT("Check click bound by native parent"),Check->OnClicked.IsBound());
  if (Update) { TestTrue(TEXT("Update click bound by native parent"),Update->OnClicked.IsBound()); TestFalse(TEXT("Unqueried update is disabled"),Update->GetIsEnabled()); }
  if (Cancel) TestTrue(TEXT("Cancel click bound by native parent"),Cancel->OnClicked.IsBound());
+ if (UWidget* LocalGame = FindFirst({TEXT("StartupEnterButton")}))
+ {
+  const FName InstalledMap(TEXT("/CloudUpdate/Maps/L_CloudUpdate"));
+  FCloudUpdatePlan OfflinePlan;
+  TestFalse(TEXT("A generic plan failure does not permit offline startup"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
+  OfflinePlan.bServerUnavailable = true;
+  TestTrue(TEXT("An unreachable server permits an installed map"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
+  TestFalse(TEXT("A missing map cannot be started offline"), Screen->CanStartLocalGame(FName(TEXT("/CloudUpdate/Maps/MissingOfflineMap")), OfflinePlan));
+  OfflinePlan.bGameUpdateRequired = true;
+  TestFalse(TEXT("Offline entry cannot bypass a known required application update"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
+  OfflinePlan.bGameUpdateRequired = false;
+  OfflinePlan.bRestartRequired = true;
+  TestFalse(TEXT("Offline entry cannot bypass a required restart"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
+  TestTrue(TEXT("Local game is initially hidden"), LocalGame->GetVisibility() == ESlateVisibility::Collapsed);
+  TestFalse(TEXT("A hidden local game button cannot start travel"), Screen->BeginOfflineStartup(InstalledMap));
+ }
  FString Screenshot;
  if (FParse::Value(FCommandLine::Get(),TEXT("CloudUpdateUIScreenshot="),Screenshot))
  {

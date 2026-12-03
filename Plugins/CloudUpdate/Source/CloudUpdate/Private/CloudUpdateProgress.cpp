@@ -234,11 +234,11 @@ void FCloudUpdateService::ResolveNextPlanDescriptor()
  if (PlanDescriptorIndex >= PlanPendingVersions.Num()) { FinishPlan(true, PlanMessage); return; }
  const FCloudUpdateVersionInfo Info = PlanPendingVersions[PlanDescriptorIndex];
  TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
- FetchJson(Info.Url.IsEmpty() ? GetVersionUrl(Info.VersionId) : ResolveRemoteUrl(Info.Url), [WeakThis, Info](bool bOk, const TSharedPtr<FJsonObject>& Json)
+ FetchJson(Info.Url.IsEmpty() ? GetVersionUrl(Info.VersionId) : ResolveRemoteUrl(Info.Url), [WeakThis, Info](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
  {
   const auto Self = WeakThis.Pin();
   if (!Self) return;
-  if (!bOk || !Json.IsValid()) { Self->FinishPlan(false, TEXT("无法获取版本文件清单：") + Info.VersionId); return; }
+  if (Result != EFetchJsonResult::Success) { Self->FinishPlan(false, TEXT("无法获取版本文件清单：") + Info.VersionId); return; }
   FPlannedVersion Version;
   Version.Info = Info;
   Json->TryGetStringField(TEXT("resourceVersion"), Version.Info.ResourceVersion);
@@ -292,6 +292,7 @@ void FCloudUpdateService::FinishPlan(bool bSuccess, const FString& Message)
  const bool bLatest = bResolvingLatestUpdate;
  const bool bSize = bQueryingUpdateSize;
  const bool bPlanOnly = bQueryingPlan;
+ UpdatePlan.bServerUnavailable &= bPlanOnly && !bSuccess && !bCancelled;
  bResolvingLatestUpdate = bQueryingUpdateSize = bQueryingPlan = false;
  if (!bSuccess) PlannedVersions.Reset();
  const FCloudUpdatePlan Plan = UpdatePlan;

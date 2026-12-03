@@ -178,14 +178,14 @@ void FCloudUpdateService::CheckIntegrity(ECloudCheckMode InMode)
 
 	const FString Url = GetManifestUrl();
 	TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	FetchJson(Url, [WeakThis](bool bOk, const TSharedPtr<FJsonObject>& Json)
+	FetchJson(Url, [WeakThis](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
 		auto Service = WeakThis.Pin();
 		if (!Service.IsValid())
 		{
 			return;
 		}
-		if (!bOk || !Json.IsValid())
+		if (Result != EFetchJsonResult::Success)
 		{
 			Service->FinishIntegrityCheck(false, {}, TEXT("无法获取服务端完整性清单"));
 			return;

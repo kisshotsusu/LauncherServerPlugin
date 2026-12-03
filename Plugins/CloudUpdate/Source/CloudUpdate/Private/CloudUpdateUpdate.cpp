@@ -329,15 +329,16 @@ void FCloudUpdateService::CheckForUpdates()
 
 	const FString Url = GetVersionsUrl();
 	TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	FetchJson(Url, [WeakThis](bool bOk, const TSharedPtr<FJsonObject>& Json)
+	FetchJson(Url, [WeakThis](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
 		auto Service = WeakThis.Pin();
 		if (!Service.IsValid())
 		{
 			return;
 		}
-		if (!bOk || !Json.IsValid())
+		if (Result != EFetchJsonResult::Success)
 		{
+            Service->UpdatePlan.bServerUnavailable = Result == EFetchJsonResult::ServerUnavailable;
             Service->HandleCheckForUpdatesFinished(false, false, TEXT(""), {}, TEXT("无法获取更新索引"));
 			return;
 		}
@@ -428,14 +429,14 @@ void FCloudUpdateService::ApplyUpdate(const FString& InVersionId)
 	{
 		const FString Url = GetVersionUrl(InVersionId);
 		TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-		FetchJson(Url, [WeakThis, InVersionId](bool bOk, const TSharedPtr<FJsonObject>& Json)
+		FetchJson(Url, [WeakThis, InVersionId](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 		{
 			auto Service = WeakThis.Pin();
 			if (!Service.IsValid())
 			{
 				return;
 			}
-			if (!bOk || !Json.IsValid())
+			if (Result != EFetchJsonResult::Success)
 			{
 				Service->FinishUpdate(false, FString::Printf(TEXT("无法获取版本 %s 的更新描述"), *InVersionId));
 				return;
@@ -467,14 +468,14 @@ void FCloudUpdateService::ResolveUpdateDirect()
 
 	const FString PatchConfigUrl = Base / PendingVersionId / (PendingVersionId + TEXT("_PatchConfig.json"));
 	TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	FetchJson(PatchConfigUrl, [WeakThis](bool bOk, const TSharedPtr<FJsonObject>& Json)
+	FetchJson(PatchConfigUrl, [WeakThis](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
 		auto Service = WeakThis.Pin();
 		if (!Service.IsValid())
 		{
 			return;
 		}
-		if (!bOk || !Json.IsValid())
+		if (Result != EFetchJsonResult::Success)
 		{
 			Service->FinishUpdate(false, TEXT("无法获取 HotPatcher PatchConfig JSON"));
 			return;
@@ -521,14 +522,14 @@ void FCloudUpdateService::OnPatchConfigFetched(const TSharedPtr<FJsonObject>& In
 
 	const FString PakInfoUrl = Base / PendingVersionId / (PendingVersionId + TEXT("_PakFilesInfo.json"));
 	TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	FetchJson(PakInfoUrl, [WeakThis, Platform, bIoStore, Base](bool bOk, const TSharedPtr<FJsonObject>& Json)
+	FetchJson(PakInfoUrl, [WeakThis, Platform, bIoStore, Base](EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
 		auto Service = WeakThis.Pin();
 		if (!Service.IsValid())
 		{
 			return;
 		}
-		if (!bOk || !Json.IsValid())
+		if (Result != EFetchJsonResult::Success)
 		{
 			Service->FinishUpdate(false, TEXT("无法获取 HotPatcher PakFilesInfo JSON"));
 			return;

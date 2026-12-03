@@ -17,6 +17,14 @@ class CLOUDUPDATE_API UCloudUpdateScreen : public UUserWidget
 public:
  UFUNCTION(BlueprintPure, Category = "CloudUpdate|UI")
  UCloudUpdateSubsystem* GetUpdateSubsystem() const;
+
+ UFUNCTION(BlueprintCallable, Category = "CloudUpdate|UI")
+ void ShowStartupFailure(FName LocalGameMap);
+
+ /** Claims the offline button once so the Blueprint can run its normal map transition. */
+ UFUNCTION(BlueprintCallable, Category = "CloudUpdate|UI")
+ bool BeginOfflineStartup(FName LocalGameMap);
+
 protected:
  virtual void NativeConstruct() override;
  virtual void NativeDestruct() override;
@@ -33,6 +41,7 @@ private:
  float RefreshElapsed = 0.f;
  void RefreshVersions();
  void RefreshButtons();
+ bool CanStartLocalGame(FName LocalGameMap, const FCloudUpdatePlan& Plan) const;
  void SetStatus(const FText& Text, bool bError = false);
  void UnbindSubsystem();
  UFUNCTION() void CheckClicked();

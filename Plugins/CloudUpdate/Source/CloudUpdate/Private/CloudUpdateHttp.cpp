@@ -31,7 +31,7 @@
 #include "Containers/Ticker.h"
 using namespace CloudUpdatePrivate;
 
-void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(bool, const TSharedPtr<FJsonObject>&)> InCallback, bool bAllowLanRetry)
+void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(EFetchJsonResult, const TSharedPtr<FJsonObject>&)> InCallback, bool bAllowLanRetry)
 {
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
 	Request->SetURL(ResolveRemoteUrl(InUrl));
@@ -54,66 +54,64 @@ void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(bool, c
 			}
 		}
 	}
-	TSharedRef<bool> Completed = MakeShared<bool>(false);
-	TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	Request->OnProcessRequestComplete().BindLambda([WeakThis, InUrl, InCallback, Completed, bAllowLanRetry](FHttpRequestPtr Req, FHttpResponsePtr Resp, bool bConnectedSuccessfully)
+	const TSharedRef<bool> Completed = MakeShared<bool>(false);
+	const TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
+	const auto Complete = [WeakThis, InUrl, InCallback = MoveTemp(InCallback), Completed, bAllowLanRetry]
+		(EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
-        if (*Completed) return;
-        *Completed = true;
-		TSharedPtr<FJsonObject> Json;
-		bool bOk = false;
-		if (bConnectedSuccessfully && Resp.IsValid() && EHttpResponseCodes::IsOk(Resp->GetResponseCode()))
+		if (*Completed) return;
+		*Completed = true;
+
+		const auto Service = WeakThis.Pin();
+		FString LanUrl;
+		if (Result != EFetchJsonResult::Success && bAllowLanRetry && Service.IsValid() && Service->GetLanFallbackUrl(InUrl, LanUrl))
 		{
-			const FString ResponseStr = Resp->GetContentAsString();
-			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResponseStr);
-			bOk = FJsonSerializer::Deserialize(Reader, Json) && Json.IsValid();
-		}
-		// 直连失败（DNS / 连接 / 超时 / 5xx）时改走局域网地址。典型场景：域名被本机代理
-		// 解析成 fake-IP（198.18.x.x），请求打回本机永远到不了真实服务器。
-		if (!bOk && bAllowLanRetry)
-		{
-			const auto Service = WeakThis.Pin();
-			FString LanUrl;
-			if (Service.IsValid() && Service->GetLanFallbackUrl(InUrl, LanUrl))
+			UE_LOG(LogCloudUpdate, Warning, TEXT("请求失败，改用局域网地址重试：%s -> %s"), *InUrl, *LanUrl);
+			Service->FetchJson(LanUrl, [WeakThis, InUrl, InCallback, Result]
+				(EFetchJsonResult LanResult, const TSharedPtr<FJsonObject>& LanJson)
 			{
-				UE_LOG(LogCloudUpdate, Warning, TEXT("请求失败，改用局域网地址重试：%s -> %s"), *InUrl, *LanUrl);
-				TWeakPtr<FCloudUpdateService> WeakService = WeakThis;
-				TFunction<void(bool, const TSharedPtr<FJsonObject>&)> Wrapped =
-					[WeakService, InUrl, InCallback](bool bLanOk, const TSharedPtr<FJsonObject>& LanJson)
-				{
-					const auto Self = WeakService.Pin();
-					if (bLanOk && Self.IsValid()) Self->RememberLanFallback(InUrl);
-					if (InCallback) InCallback(bLanOk, LanJson);
-				};
-				Service->FetchJson(LanUrl, Wrapped, /*bAllowLanRetry=*/false);
+				const auto Self = WeakThis.Pin();
+				if (LanResult == EFetchJsonResult::Success && Self.IsValid()) Self->RememberLanFallback(InUrl);
+
+				// An unavailable alternate route must not mask a definitive failure on the primary route.
+				if (InCallback) InCallback(LanResult == EFetchJsonResult::ServerUnavailable ? Result : LanResult, LanJson);
+			}, /*bAllowLanRetry=*/false);
+			return;
+		}
+		if (InCallback) InCallback(Result, Json);
+	};
+
+	Request->OnProcessRequestComplete().BindLambda([Complete](FHttpRequestPtr Req, FHttpResponsePtr Resp, bool bConnectedSuccessfully)
+	{
+		const int32 Code = Resp.IsValid() ? Resp->GetResponseCode() : 0;
+		const EHttpFailureReason Failure = Req->GetFailureReason();
+		if (Failure != EHttpFailureReason::Cancelled &&
+			(Code == EHttpResponseCodes::RequestTimeout || Code == EHttpResponseCodes::BadGateway ||
+			 Code == EHttpResponseCodes::ServiceUnavail || Code == EHttpResponseCodes::GatewayTimeout ||
+			 ((Code <= 0 || EHttpResponseCodes::IsOk(Code)) &&
+			  (Failure == EHttpFailureReason::ConnectionError || Failure == EHttpFailureReason::TimedOut))))
+		{
+			Complete(EFetchJsonResult::ServerUnavailable, nullptr);
+			return;
+		}
+
+		TSharedPtr<FJsonObject> Json;
+		if (bConnectedSuccessfully && Resp.IsValid() && EHttpResponseCodes::IsOk(Code))
+		{
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Resp->GetContentAsString());
+			if (FJsonSerializer::Deserialize(Reader, Json) && Json.IsValid())
+			{
+				Complete(EFetchJsonResult::Success, Json);
 				return;
 			}
 		}
-		if (InCallback)
-		{
-			InCallback(bOk, Json);
-		}
+		Complete(EFetchJsonResult::Failed, nullptr);
 	});
-	if (!Request->ProcessRequest() && !*Completed)
+	if (!Request->ProcessRequest())
 	{
-		*Completed = true;
-		const auto Service = WeakThis.Pin();
-		FString LanUrl;
-		if (bAllowLanRetry && Service.IsValid() && Service->GetLanFallbackUrl(InUrl, LanUrl))
-		{
-			UE_LOG(LogCloudUpdate, Warning, TEXT("请求无法发起，改用局域网地址重试：%s -> %s"), *InUrl, *LanUrl);
-			TWeakPtr<FCloudUpdateService> WeakService = WeakThis;
-			TFunction<void(bool, const TSharedPtr<FJsonObject>&)> Wrapped =
-				[WeakService, InUrl, InCallback](bool bLanOk, const TSharedPtr<FJsonObject>& LanJson)
-			{
-				const auto Self = WeakService.Pin();
-				if (bLanOk && Self.IsValid()) Self->RememberLanFallback(InUrl);
-				if (InCallback) InCallback(bLanOk, LanJson);
-			};
-			Service->FetchJson(LanUrl, Wrapped, /*bAllowLanRetry=*/false);
-			return;
-		}
-		if (InCallback) InCallback(false, nullptr);
+		const EHttpFailureReason Failure = Request->GetFailureReason();
+		Complete(Failure == EHttpFailureReason::ConnectionError || Failure == EHttpFailureReason::TimedOut
+			? EFetchJsonResult::ServerUnavailable : EFetchJsonResult::Failed, nullptr);
 	}
 }
 
