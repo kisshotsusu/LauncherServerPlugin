@@ -35,6 +35,7 @@
 .vs/
 
 # Server runtime data
+.cloud-update-accounts.sqlite3*
 Server/data/manifests/
 Server/data/versions/
 # Generated self-signed TLS cert/key (private key, never commit)

@@ -23,6 +23,37 @@ python run_server.py --config config.json gen-manifest --platform Windows
 
 打包环境将 `python run_server.py` 替换为 `dist/CloudUpdateServer.exe`。导入成功后再生成清单，版本是否对客户端开放仍由管理台控制。
 
+### Linux 部署
+
+将 Server 源码和 web 目录复制到 Linux，例如 /opt/cloudupdate。使用 Python 3.9 或更高版本。首次部署时，在服务器目录中从示例建立配置，再创建首位管理员：
+
+    cp config.linux.example.json config.json
+    sh Start.sh --config config.json create-admin admin
+    sh Start.sh
+
+在已有部署上沿用原有 config.json。迁移时把 config.json、projects.json 引用的项目配置中的 Windows 绝对路径改成 Linux 上可访问的路径。示例默认监听 127.0.0.1:8710，可经本机反向代理提供 HTTPS。请保留浏览器请求的 Host 头。直接使用服务自签名证书时，需要为运行服务器的 Python 环境安装 cryptography。Linux 服务器仍可分发各客户端平台已经发布的包。
+
+如用 systemd 常驻运行，可使用下列服务配置。cloudupdate 运行账户需要对配置、账户数据库与数据目录有相应读写权限：
+
+    [Unit]
+    Description=CloudUpdate Server
+    After=network.target
+
+    [Service]
+    User=cloudupdate
+    WorkingDirectory=/opt/cloudupdate
+    ExecStart=/bin/sh /opt/cloudupdate/Start.sh
+    Restart=on-failure
+
+    [Install]
+    WantedBy=multi-user.target
+
+### 后台账户
+
+在服务器终端运行 python run_server.py --config config.json create-admin admin，输入两次密码，随后通过「服务器管理 → 账户管理」登录。Windows 打包版使用 CloudUpdateServer.exe 代替 python run_server.py。账户名为 3～32 个英文字母、数字或 ._-，密码至少 12 个字符。
+
+管理员可以创建账户、调整角色、停用、重置密码或删除账户。只读账户可查看后台数据。修改角色、密码或停用会撤销该账户的登录会话，系统保留至少一个启用的管理员。账户和会话保存在主配置所在目录的 .cloud-update-accounts.sqlite3，迁移或备份时请一并保存。创建首位管理员前继续使用原来的管理令牌模式，已配置的令牌仍可供已有 API 客户端使用。
+
 ## 配置流程
 
 1. **项目管理 → 配置平台**：选择 Windows、Android、IOS，指定默认平台。新建项目时也能直接指定平台。

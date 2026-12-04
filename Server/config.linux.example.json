@@ -1,0 +1,14 @@
+{
+  "host": "127.0.0.1",
+  "port": 8710,
+  "project": "CodeBuild",
+  "platforms": ["Windows", "Android", "IOS"],
+  "default_platform": "Windows",
+  "workspace_dir": "workspace/main",
+  "https": {
+    "enabled": false
+  },
+  "storage": {
+    "backend": "local"
+  }
+}

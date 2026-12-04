@@ -154,6 +154,7 @@
           <span class="caret">▾</span><span>服务器管理</span>
         </button>
         <div class="nav-children" id="nav-server">
+          <button class="nav-item child" data-tab="accounts" data-parent="server" onclick="switchTab('accounts')">👤 账户管理</button>
           <button class="nav-item child" data-tab="dirs" data-parent="server" onclick="switchTab('dirs')">📁 存储管理</button>
           <button class="nav-item child" data-tab="projects" data-parent="server" onclick="switchTab('projects')">🗂️ 项目管理</button>
           <button class="nav-item child" data-tab="apis" data-parent="server" onclick="switchTab('apis')">🔌 接口管理</button>
@@ -196,8 +197,9 @@
       <span class="badge offline" id="serverBadge">连接中...</span>
       <span class="muted" id="serverTime"></span>
       <div class="spacer"></div>
-      <label class="muted">管理员令牌</label>
+      <label id="tokenLabel" for="tokenInput" class="muted">管理员令牌</label>
       <input type="password" id="tokenInput" placeholder="留空则不需要" style="width:180px" onchange="saveToken()">
+      <button id="accountTopButton" type="button" class="ghost hidden" onclick="switchTab('accounts')">账户登录</button>
     </div>
 
     <div class="context-bar"><div><span class="muted">当前项目</span> <strong id="contextProject">—</strong></div><span class="scope-tag">平台配置</span><div class="platform-tabs" id="platformTabs"></div><button class="ghost" onclick="openPlatformManager(window.__PROJECT__)">＋ 配置平台</button><span class="spacer"></span><span class="muted">控制台 v2.7</span></div>
@@ -530,7 +532,7 @@
           <div><strong>启动器历史版本</strong>　<code>GET /api/launcher/versions</code>／<code>POST {version, dir}</code>／<code>DELETE /api/launcher/versions/&lt;版本&gt;</code></div>
           <div><strong>启动器版本发布</strong>　<code>POST /api/launcher/publish</code>　<code>{version, note}</code></div>
           <div><strong>背景资源</strong>　<code>GET /api/launcher/background</code>　<code>POST /api/launcher/background/dir</code>　<code>POST /api/launcher/background</code></div>
-          <div style="margin-top:8px">所有接口均带当前项目前缀（如 <code>/codebuild/api/...</code>）；配置 admin_token 后管理操作需携带 <code>Authorization: Bearer &lt;token&gt;</code>。</div>
+          <div style="margin-top:8px">所有接口均带当前项目前缀（如 <code>/codebuild/api/...</code>）；管理操作可使用后台账户登录，或携带已配置的 <code>Authorization: Bearer &lt;token&gt;</code>。</div>
         </div>
       </div>
     </div>
@@ -577,6 +579,34 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div id="tab-accounts" class="tab-panel hidden">
+      <section class="card" id="accountStatus">
+        <h3>控制台账户</h3>
+        <p id="accountHint" class="muted" role="status">正在读取登录状态…</p>
+        <form id="accountLogin" class="hidden" onsubmit="loginAccount(event)">
+          <div class="field"><label for="loginUsername">账户名</label><input id="loginUsername" autocomplete="username" required maxlength="32"></div>
+          <div class="field"><label for="loginPassword">密码</label><input id="loginPassword" type="password" autocomplete="current-password" required maxlength="256"></div>
+          <button type="submit">登录</button>
+        </form>
+        <button type="button" id="accountSignOut" class="ghost hidden" onclick="logoutAccount()">退出登录</button>
+      </section>
+      <section id="accountAdmin" class="card hidden" style="margin-top:16px">
+        <h3>账户管理</h3>
+        <form id="accountCreate" onsubmit="createAccount(event)" style="margin-bottom:16px">
+          <div class="cols2">
+            <div class="field"><label for="newUsername">账户名</label><input id="newUsername" autocomplete="off" minlength="3" maxlength="32" required></div>
+            <div class="field"><label for="newRole">角色</label><select id="newRole"><option value="viewer">只读</option><option value="admin">管理员</option></select></div>
+          </div>
+          <div class="field"><label for="newPassword">初始密码（至少 12 个字符）</label><input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></div>
+          <button type="submit">新建账户</button>
+        </form>
+        <table>
+          <thead><tr><th>账户名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="accountRows"></tbody>
+        </table>
+      </section>
     </div>
 
     <div id="tab-access" class="tab-panel hidden">
@@ -636,7 +666,7 @@ function saveToken() { state.token = $('tokenInput').value.trim(); localStorage.
 
 function headers(json) {
   const h = {};
-  if (state.token) h['Authorization'] = 'Bearer ' + state.token;
+  if (state.token && !state.session?.enabled) h['Authorization'] = 'Bearer ' + state.token;
   if (json) h['Content-Type'] = 'application/json';
   return h;
 }
@@ -664,7 +694,7 @@ async function api(url, opts = {}) {
     }
     const data = await resp.json().catch(() => null);
     if (controller.signal.aborted) throw new Error('读取超时，请检查服务器连接后刷新');
-    if (resp.status === 401 || resp.status === 403) throw new Error('没有管理权限，请检查管理令牌并保存后重试');
+    if (resp.status === 401 || resp.status === 403) throw new Error(data?.error || '没有管理权限，请登录账户或检查管理令牌');
     if (!resp.ok || (data && data.ok === false)) throw new Error((data && (data.error || data.message)) || ('服务器请求失败（HTTP ' + resp.status + '）'));
     if (data === null) throw new Error(readOnly ? '服务器返回了无效数据，请刷新重试' : '服务器返回了无效数据，操作结果未知，请刷新核对后再操作');
     return data;
@@ -707,10 +737,11 @@ function fmtSize(bytes) {
   return v.toFixed(1) + ' ' + u[i];
 }
 
-const TAB_TITLES = { overview: '总览', projects: '项目管理', apis: '接口管理', cert: '证书管理', access: '访问格式管理', control: '运行状态', versions: '版本管理', manifest: '完整性清单', launcher: '启动器管理', settings: '项目设置', packages: '包导入', dirs: '存储管理', oss: '对象存储', files: '云端文件' };
+const TAB_TITLES = { accounts: '账户管理', overview: '总览', projects: '项目管理', apis: '接口管理', cert: '证书管理', access: '访问格式管理', control: '运行状态', versions: '版本管理', manifest: '完整性清单', launcher: '启动器管理', settings: '项目设置', packages: '包导入', dirs: '存储管理', oss: '对象存储', files: '云端文件' };
 // 父子页面层级关系：服务器管理（父）> 项目内部（子，挂在当前项目下）> 存储管理
 const NAV_TREE = {
   overview: { path: ['总览'] },
+  accounts: { parent: 'server', path: ['服务器管理', '账户管理'] },
   projects: { parent: 'server',  path: ['服务器管理', '项目管理'] },
   apis:     { parent: 'server',  path: ['服务器管理', '接口管理'] },
   cert:     { parent: 'server',  path: ['服务器管理', '证书管理'] },
@@ -748,6 +779,7 @@ function renderBreadcrumb(name) {
     : '<span class="crumb">' + esc(s) + '</span><span class="sep">›</span>').join('');
 }
 function switchTab(name) {
+  if (state.session?.enabled && !state.session.account) name = 'accounts';
   if (name === 'launcher' && !currentCapabilities().windowsLauncher) name = 'packages';
   history.replaceState(null, '', location.pathname + location.search + '#' + name);
   document.querySelectorAll('.nav-item[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
@@ -755,12 +787,13 @@ function switchTab(name) {
   const panel = $('tab-' + name);
   if (panel) panel.classList.remove('hidden');
   $('pageTitle').textContent = TAB_TITLES[name] || name;
-  document.querySelector('.context-bar').classList.toggle('hidden', ['projects','dirs','apis','cert','access','control'].includes(name));
+  document.querySelector('.context-bar').classList.toggle('hidden', ['accounts','projects','dirs','apis','cert','access','control'].includes(name));
   // 展开当前页面所属的父级，确保父子层级可见
   const item = document.querySelector('.nav-item[data-tab="' + name + '"]');
   const p = item && item.dataset.parent;
   if (p) expandNav(p);
   renderBreadcrumb(name);
+  if (name === 'accounts') refreshAccounts();
 }
 
 async function switchPlatform(platform) {
@@ -963,9 +996,11 @@ async function loadAll() {
     renderPlatformContext();
     if (location.hash && TAB_TITLES[location.hash.slice(1)]) switchTab(location.hash.slice(1));
     renderProjects();
-    try { await loadApis(); } catch (e) {}
-    try { await loadCert(); } catch (e) {}
-    try { await loadAccess(); } catch (e) {}
+    if (state.session?.account?.role !== 'viewer') {
+      try { await loadApis(); } catch (e) {}
+      try { await loadCert(); } catch (e) {}
+      try { await loadAccess(); } catch (e) {}
+    }
   } catch (e) {
     if (generation !== state.loadGeneration) return;
     $('serverBadge').textContent = '离线';
@@ -1567,7 +1602,7 @@ async function doUpload(target) {
   try {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', apiUrl(url));
-    if (state.token) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+    if (state.token && !state.session?.enabled) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) $('upProgress').innerHTML =
         `<div class="progress"><div style="width:${Math.round(e.loaded / e.total * 100)}%"></div></div><div class="muted">${Math.round(e.loaded / e.total * 100)}%</div>`;
@@ -1584,7 +1619,10 @@ async function doUpload(target) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-function closeModal() { $('modalMask').classList.remove('show'); }
+function closeModal() {
+  if ($('editAccountPassword')) $('editAccountPassword').value = '';
+  $('modalMask').classList.remove('show');
+}
 
 // ---------- 项目空间管理 ----------
 async function renderProjects() {
@@ -1887,9 +1925,132 @@ async function saveAccess() {
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
 }
 
+function accountRole(role) {
+  return role === 'admin' ? '管理员' : '只读';
+}
+
+async function refreshSession() {
+  state.session = await api('/api/auth/session');
+  const {enabled, account} = state.session;
+  $('tokenLabel').classList.toggle('hidden', enabled);
+  $('tokenInput').classList.toggle('hidden', enabled);
+  $('accountTopButton').classList.toggle('hidden', !enabled);
+  $('accountTopButton').textContent = account ? account.username + ' · ' + accountRole(account.role) : '账户登录';
+}
+
+async function refreshAccounts() {
+  const {enabled, account} = state.session || {};
+  $('accountHint').textContent = !enabled ? '在服务器终端运行 create-admin 创建首位管理员并启用账户。'
+    : account ? '已登录：' + account.username + ' · ' + accountRole(account.role) : '请使用控制台账户登录。';
+  $('accountLogin').classList.toggle('hidden', !enabled || !!account);
+  $('accountSignOut').classList.toggle('hidden', !account);
+  const isAdmin = account?.role === 'admin';
+  $('accountAdmin').classList.toggle('hidden', !isAdmin);
+  if (!isAdmin) return;
+  try {
+    const data = await api('/api/accounts');
+    state.accounts = data.accounts;
+    $('accountRows').innerHTML = data.accounts.map(row => `<tr><td>${esc(row.username)}</td>
+      <td>${accountRole(row.role)}</td><td>${row.enabled ? '启用' : '停用'}</td>
+      <td><button type="button" class="ghost" data-account="${esc(row.username)}" onclick="editAccount(this.dataset.account)">编辑</button>
+      <button type="button" class="ghost" data-account="${esc(row.username)}" onclick="deleteAccount(this.dataset.account)">删除</button></td></tr>`).join('');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function loginAccount(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type=submit]');
+  button.disabled = true;
+  try {
+    await api('/api/auth/login', {method:'POST',headers:headers(true),body:JSON.stringify({
+      username:$('loginUsername').value, password:$('loginPassword').value
+    })});
+    await refreshSession();
+    switchTab('overview');
+    await loadAll();
+  } catch (e) { $('accountHint').textContent = e.message; }
+  finally { $('loginPassword').value = ''; button.disabled = false; }
+}
+
+async function logoutAccount() {
+  try {
+    await api('/api/auth/logout', {method:'POST'});
+    location.reload();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function createAccount(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('[type=submit]');
+  button.disabled = true;
+  try {
+    await api('/api/accounts', {method:'POST',headers:headers(true),body:JSON.stringify({
+      username:$('newUsername').value, role:$('newRole').value, password:$('newPassword').value
+    })});
+    form.reset();
+    await refreshAccounts();
+    toast('账户已创建', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { $('newPassword').value = ''; button.disabled = false; }
+}
+
+function editAccount(username) {
+  const account = (state.accounts || []).find(row => row.username === username);
+  if (!account) return;
+  $('modalTitle').textContent = '编辑账户 · ' + username;
+  $('modalBody').innerHTML = `<form id="editAccountForm">
+    <div class="field"><label for="editAccountRole">角色</label><select id="editAccountRole"><option value="viewer">只读</option><option value="admin">管理员</option></select></div>
+    <div class="field"><label><input id="editAccountEnabled" type="checkbox"> 启用账户</label></div>
+    <div class="field"><label for="editAccountPassword">重置密码（留空保留现有密码）</label><input id="editAccountPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256"></div>
+    <button type="submit">保存</button></form>`;
+  $('editAccountRole').value = account.role;
+  $('editAccountEnabled').checked = account.enabled;
+  $('editAccountForm').addEventListener('submit', e => saveAccount(e, account));
+  $('modalMask').classList.add('show');
+}
+
+async function saveAccount(event, account) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type=submit]');
+  button.disabled = true;
+  const password = $('editAccountPassword');
+  const body = {role:$('editAccountRole').value, enabled:$('editAccountEnabled').checked};
+  if (password.value) body.password = password.value;
+  try {
+    await api('/api/accounts/' + encodeURIComponent(account.username), {method:'POST',headers:headers(true),body:JSON.stringify(body)});
+    closeModal();
+    if (account.username === state.session.account.username) {
+      await refreshSession();
+      if (!state.session.account) { location.reload(); return; }
+    }
+    await refreshAccounts();
+    toast('账户已保存', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { password.value = ''; button.disabled = false; }
+}
+
+async function deleteAccount(username) {
+  if (!confirm('删除账户 ' + username + '？')) return;
+  try {
+    await api('/api/accounts/' + encodeURIComponent(username), {method:'DELETE'});
+    if (username === state.session.account.username) { location.reload(); return; }
+    await refreshAccounts();
+    toast('账户已删除', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function startConsole() {
+  try { await refreshSession(); }
+  catch (e) { toast('无法读取账户配置：' + e.message, 'err'); }
+  const blocked = state.session?.enabled && !state.session.account;
+  const initial = location.hash.slice(1);
+  switchTab(blocked ? 'accounts' : TAB_TITLES[initial] ? initial : 'overview');
+  if (!blocked) await loadAll();
+}
+
 $('tokenInput').value = state.token;
-switchTab(TAB_TITLES[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
-loadAll();
+startConsole();
 async function refreshStatus() {
   if (state.statusRefreshing || document.hidden) return;
   state.statusRefreshing = true;

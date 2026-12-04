@@ -27,6 +27,8 @@ CloudUpdate 管理服务器（独立程序）。
 import argparse
 from email.utils import formatdate
 import contextlib
+import getpass
+import hmac
 import datetime
 import re
 import hashlib
@@ -35,15 +37,18 @@ import json
 import mimetypes
 import os
 import shutil
+import sqlite3
 import ssl
 import subprocess
 import sys
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from accounts import Accounts, COOKIE, SESSION_AGE
 from config import (
     resolve_server_path,
     validate_platforms,
@@ -136,6 +141,7 @@ def reload_cfg_if_changed():
 # 多项目管理：同一监听端口，按 URL 前缀（如 /cc/）路由到不同项目的配置
 # ======================================================================
 PROJECT_REGISTRY = {"default": "main", "projects": {}}   # 项目注册表（内存态，由 projects.json 落地）
+ACCOUNTS = Accounts(BASE_DIR)
 SERVER_DIR = ""                                            # 主配置文件所在目录
 _PROJECT_CFG_CACHE = {}                                    # key -> (cfg, mtime)
 _REGISTRY_MTIME = 0.0
@@ -203,8 +209,9 @@ def reserved_prefixes():
 
 def init_projects(main_cfg_path):
     """根据主配置文件初始化项目注册表。无 projects.json 时退化为单项目（主配置即 'main'）。"""
-    global PROJECT_REGISTRY, SERVER_DIR, _REGISTRY_MTIME
+    global PROJECT_REGISTRY, SERVER_DIR, _REGISTRY_MTIME, ACCOUNTS
     SERVER_DIR = os.path.dirname(os.path.abspath(main_cfg_path))
+    ACCOUNTS = Accounts(SERVER_DIR)
     default_entry = {"display": "CodeBuild", "config": os.path.basename(main_cfg_path)}
     pf = os.path.join(SERVER_DIR, "projects.json")
     if os.path.isfile(pf):
@@ -316,12 +323,14 @@ class UpdateHandler(BaseHTTPRequestHandler):
         sys.stdout.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
         sys.stdout.flush()
 
-    def _send_json(self, data, status=200):
+    def _send_json(self, data, status=200, cookie=None):
         body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -426,6 +435,20 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self._serve_web_file(rel)
             return
 
+        if path in ("/api/auth/session", "/api/accounts"):
+            self._handle_accounts(path)
+            return
+        console_reads = {"/api/config", "/api/platform/config", "/api/workspace", "/api/projects", "/api/launcher/versions"}
+        if ACCOUNTS.enabled:
+            if path in console_reads or (path == "/api/versions" and query.get("all", ["0"])[0] == "1"):
+                if not self._console_read_ok():
+                    self._send_json({"error": "请登录管理控制台"}, status=401)
+                    return
+            if ((path == "/api/versions" and query.get("rebuild", ["0"])[0] == "1")
+                    or (path == "/api/manifest.json" and query.get("refresh", ["0"])[0] == "1")) and not self._auth_ok():
+                self._send_json({"error": "需要管理员权限"}, status=403)
+                return
+
         if path == "/api/status":
             self._api_status(query)
         elif path == "/api/versions":
@@ -504,7 +527,7 @@ class UpdateHandler(BaseHTTPRequestHandler):
                     info.update({"fileCount": m.get("fileCount", 0), "generatedAt": m.get("generatedAt", "")})
                 manifests[platform].append(info)
         storage = get_storage(self.cfg)
-        self._send_json({
+        data = {
             "ok": True,
             "server": "CloudUpdateServer",
             "consoleVersion": "2.7",
@@ -512,7 +535,7 @@ class UpdateHandler(BaseHTTPRequestHandler):
             "resourceVersion": index["resourceVersion"],
             "activePlatform": getattr(self, "platform", self.cfg["platforms"][0]),
             "storageBackend": "s3" if storage.is_remote else "local",
-            "authRequired": bool(self.cfg.get("admin_token")),
+            "authRequired": ACCOUNTS.enabled or bool(self.cfg.get("admin_token")),
             "https": bool((UpdateHandler.cfg or {}).get("https", {}).get("enabled")),
             "project": self.cfg["project"],
             "projectKey": self.project,
@@ -537,7 +560,11 @@ class UpdateHandler(BaseHTTPRequestHandler):
             "installerVersions": {p: [i["versionId"] for i in catalog_installers(self.cfg, p)] for p in self.cfg["platforms"]},
             "platformSettings": self.cfg.get("platform_settings", {}),
             "serverTime": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        })
+        }
+        if ACCOUNTS.enabled and not self._console_read_ok():
+            for key in ("configPath", "versionLibraryDir", "basePackageDirs", "basePackages", "platformSettings", "manifests"):
+                data.pop(key, None)
+        self._send_json(data)
 
     def _api_versions(self, query):
         index = load_versions_index(self.cfg, rebuild=query.get("rebuild", ["0"])[0] == "1")
@@ -1405,14 +1432,13 @@ class UpdateHandler(BaseHTTPRequestHandler):
         if rel == "index.html":
             with open(abs_path, "r", encoding="utf-8") as f:
                 text = f.read()
+            values = (self.project_prefix, self.project, PROJECT_REGISTRY.get("default", "main"),
+                      self._projects_list(), getattr(self, "platform", ""))
             injection = (
                 "<script>window.__PREFIX__=%s;window.__PROJECT__=%s;window.__DEFAULT_PROJECT__=%s;window.__PROJECTS_LIST__=%s;"
                 "window.__PLATFORM__=%s;window.__CONSOLE_VERSION__='2.5';"
                 "window.__SWITCH_PROJECT__=function(k){if(k)location.pathname='/' + k + '/';};"
-                "</script>"
-                % (json.dumps(self.project_prefix), json.dumps(self.project),
-                   json.dumps(PROJECT_REGISTRY.get("default", "main")),
-                   json.dumps(self._projects_list()), json.dumps(getattr(self, "platform", "")))
+                "</script>" % tuple(json.dumps(value).replace("<", r"\u003c") for value in values)
             )
             if "</head>" in text:
                 text = text.replace("</head>", injection + "</head>", 1)
@@ -1428,15 +1454,106 @@ class UpdateHandler(BaseHTTPRequestHandler):
             return
         self._send_file(abs_path)
 
-    # ---------- 管理操作（HTTP 接口，需管理令牌）----------
+    # ---------- 控制台账户与管理授权 ----------
+    def _session_token(self):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        return cookies[COOKIE].value if COOKIE in cookies else ""
+
+    def _identity(self):
+        if not hasattr(self, "_account_identity"):
+            try:
+                self._account_identity = ACCOUNTS.identity(self._session_token())
+            except (OSError, sqlite3.Error):
+                self._account_identity = None
+        return self._account_identity
+
+    def _admin_session(self):
+        return (self._identity() or {}).get("role") == "admin"
+
+    def _legacy_token_ok(self, token):
+        value = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        return bool(token) and hmac.compare_digest(value.encode("utf-8"), token.encode("utf-8"))
+
     def _auth_ok(self):
-        token = self.cfg.get("admin_token")
-        if not token:
-            return True
-        auth = self.headers.get("Authorization", "")
-        if auth.startswith("Bearer "):
-            auth = auth[len("Bearer "):].strip()
-        return auth == token
+        token = self.cfg.get("admin_token") or ""
+        return (self._admin_session() or self._legacy_token_ok(token)
+                or (ACCOUNTS.enabled and self._legacy_token_ok(self._server_token()))
+                or not (ACCOUNTS.enabled or token))
+
+    def _console_read_ok(self):
+        return bool(self._identity()) or self._auth_ok()
+
+    def _same_origin(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return self.headers.get("Sec-Fetch-Site") not in ("cross-site", "same-site")
+        try:
+            parsed = urlparse(origin)
+            return parsed.scheme in ("http", "https") and parsed.netloc.lower() == self.headers.get("Host", "").lower()
+        except ValueError:
+            return False
+
+    def _session_cookie(self, token, age):
+        secure = isinstance(self.connection, ssl.SSLSocket) or self.headers.get("Origin", "").startswith("https://")
+        return f"{COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict" + ("; Secure" if secure else "")
+
+    def _handle_accounts(self, path):
+        if path == "/api/auth/session":
+            self._send_json({"ok": True, "enabled": ACCOUNTS.enabled, "account": self._identity()})
+            return
+        if not ACCOUNTS.enabled:
+            self._send_json({"error": "请先在服务器终端运行 create-admin 启用账户"}, status=409)
+            return
+        if path not in ("/api/auth/login", "/api/auth/logout") and not self._admin_session():
+            self._send_json({"error": "需要管理员账户登录"}, status=403 if self._identity() else 401)
+            return
+        try:
+            if path == "/api/auth/logout":
+                ACCOUNTS.logout(self._session_token())
+                self._send_json({"ok": True}, cookie=self._session_cookie("", 0))
+            elif self.command == "GET":
+                self._send_json({"ok": True, "accounts": ACCOUNTS.list()})
+            elif self.command == "DELETE":
+                ACCOUNTS.update(path[len("/api/accounts/"):], {}, remove=True)
+                self._send_json({"ok": True})
+            else:
+                length = self.headers.get("Content-Length", "")
+                if not length.isascii() or not length.isdecimal() or len(length) > 5 or not 0 < int(length) <= 8192 or self.headers.get_content_type() != "application/json":
+                    self._send_json({"error": "请提交有效的 JSON 请求体"}, status=400)
+                    return
+                data = self._json_body()
+                if data is not None:
+                    self._write_account(path, data)
+        except LookupError as exc:
+            self._send_json({"error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except (OSError, sqlite3.Error):
+            self._send_json({"error": "账户存储暂不可用"}, status=503)
+
+    def _write_account(self, path, data):
+        if path == "/api/auth/login":
+            if not ACCOUNTS.allow_login(self.client_address[0]):
+                self._send_json({"error": "尝试次数过多，请稍后重试"}, status=429)
+                return
+            login = ACCOUNTS.login(data.get("username"), data.get("password"))
+            if login is None:
+                self._send_json({"error": "账户名或密码无效"}, status=401)
+                return
+            token, account = login
+            ACCOUNTS.logout(self._session_token())
+            self._send_json({"ok": True, "account": account}, cookie=self._session_cookie(token, SESSION_AGE))
+            return
+        if path == "/api/accounts":
+            account = ACCOUNTS.create(data.get("username"), data.get("password"), data.get("role", "viewer"))
+        else:
+            account = ACCOUNTS.update(path[len("/api/accounts/"):], data)
+        self._send_json({"ok": True, "account": account})
+
 
     def _json_body(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -1460,6 +1577,12 @@ class UpdateHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
+        if ACCOUNTS.enabled and not self._same_origin():
+            self._send_json({"error": "管理请求来源无效"}, status=403)
+            return
+        if path in ("/api/auth/login", "/api/auth/logout", "/api/accounts") or path.startswith("/api/accounts/"):
+            self._handle_accounts(path)
+            return
         # 接口启停门控
         if not self._endpoint_allowed(path):
             self._send_json({"ok": False, "error": "该接口已被服务器管理员停用"}, status=403)
@@ -1560,6 +1683,12 @@ class UpdateHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         if not self._endpoint_allowed(path):
             self._send_json({"ok": False, "error": "该接口已被服务器管理员停用"}, status=403)
+            return
+        if ACCOUNTS.enabled and not self._same_origin():
+            self._send_json({"error": "管理请求来源无效"}, status=403)
+            return
+        if path.startswith("/api/accounts/"):
+            self._handle_accounts(path)
             return
         if path.startswith("/api/projects/"):
             if not self._server_admin_ok():
@@ -1667,21 +1796,18 @@ class UpdateHandler(BaseHTTPRequestHandler):
             "isDefault": k == default,
         } for k, v in PROJECT_REGISTRY.get("projects", {}).items()]
 
+    def _server_token(self):
+        token = PROJECT_REGISTRY.get("server_admin_token")
+        if token:
+            return token
+        try:
+            return load_project_cfg(PROJECT_REGISTRY.get("default", "main")).get("admin_token", "")
+        except (OSError, ValueError, KeyError):
+            return ""
+
     def _server_admin_ok(self):
-        """项目注册管理（增删）需要“服务器管理员令牌”：优先 projects.json 的 server_admin_token，
-        否则回退到默认项目的 admin_token。两者皆空则放行（与 _auth_ok 一致）。"""
-        token = PROJECT_REGISTRY.get("server_admin_token") or ""
-        if not token:
-            try:
-                token = load_project_cfg(PROJECT_REGISTRY.get("default", "main")).get("admin_token", "")
-            except Exception:
-                token = ""
-        if not token:
-            return True
-        auth = self.headers.get("Authorization", "")
-        if auth.startswith("Bearer "):
-            auth = auth[len("Bearer "):].strip()
-        return auth == token
+        token = self._server_token()
+        return self._admin_session() or self._legacy_token_ok(token) or not (ACCOUNTS.enabled or token)
 
     def _endpoint_allowed(self, path):
         """接口启停门控（服务器级，对所有项目统一生效）：
@@ -2577,7 +2703,8 @@ class UpdateHandler(BaseHTTPRequestHandler):
                 pass
         time.sleep(0.2)
         try:
-            os.execv(sys.executable, [sys.executable] + list(_APP_ARGV))
+            args = _APP_ARGV[1:] if getattr(sys, "frozen", False) else _APP_ARGV
+            os.execv(sys.executable, [sys.executable, *args])
         except Exception as exc:
             self._send_json({"ok": False, "error": f"重启失败：{exc}"}, status=500)
 
@@ -2926,6 +3053,8 @@ def main():
     p_serve = sub.add_parser("serve", help="启动 HTTP/HTTPS 服务（供启动器读取版本与下载）")
     p_serve.add_argument("--open", action="store_true", help="启动后自动打开网页管理控制台")
     sub.add_parser("reindex", help="重建版本索引")
+    p_admin = sub.add_parser("create-admin", help="在服务器终端创建管理员并启用账户管理")
+    p_admin.add_argument("username", help="管理员账户名")
     p_gen = sub.add_parser("gen-manifest", help="重新生成完整性清单")
     p_gen.add_argument("--platform", default=None, help="平台，默认全部")
     p_up = sub.add_parser("upload", help="上传文件到存储（local 写磁盘 / s3 传对象）")
@@ -2977,6 +3106,19 @@ def main():
         if double_clicked:
             input("\n按 Enter 退出...")
         sys.exit(1)
+
+    if args.command == "create-admin":
+        if not sys.stdin.isatty():
+            parser.error("请在交互式终端中输入管理员密码")
+        password = getpass.getpass("管理员密码：")
+        if password != getpass.getpass("再次输入密码："):
+            parser.error("两次密码不一致")
+        try:
+            Accounts(Path(cfg["_config_path"]).parent).provision_admin(args.username, password)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print("管理员账户已创建，请在网页管理台登录。")
+        return
 
     if args.host:
         cfg["host"] = args.host
