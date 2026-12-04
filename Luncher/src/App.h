@@ -84,6 +84,7 @@ private:
     HWND webviewHwnd_ = nullptr;
     WNDPROC origWebviewProc_ = nullptr;
 
+    std::string runtimeDir_;
     LauncherConfig cfg_;
     std::unique_ptr<UpdateManager> updater_;
     UiState ui_;
@@ -117,7 +118,7 @@ private:
     bool findGameProcess(HANDLE* outHandle) const;
     void startupSelfCheck();
     bool runSelfUpdateCheck(bool silent);  // true = 已发现启动器更新并交给 SelfUpdater
-    std::string runtimePath(const std::string& rel) const;  // exe目录/app/rel
+    std::string runtimePath(const std::string& rel) const;
     std::string readLocalBackgroundVersion() const;
     void saveLocalBackgroundVersion(const std::string& version);
     std::string readLocalRuntimeVersion() const;

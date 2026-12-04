@@ -8,6 +8,7 @@ function element() {
   return {textContent:'',value:'',disabled:false,children:[],events:{},
     classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x),toggle(x,on){if(on===undefined)on=!classes.has(x);on?classes.add(x):classes.delete(x);}},
     style:{setProperty(){},removeProperty(){}},setAttribute(){},focus(){},
+    open:false,showModal(){this.open=true;},close(){this.open=false;},
     addEventListener(type,fn){this.events[type]=fn;},querySelectorAll(){return [];},
     append(...items){this.children.push(...items);},appendChild(item){this.children.push(item);},replaceChildren(){this.children=[];},
     getContext(){return {};}};
@@ -41,7 +42,15 @@ assert.equal(messages.at(-1).type,'cancel');
 context.renderBusy(false,0);
 assert.equal(get('btnSettingsSave').disabled,false);
 context.openSettings();
+assert.equal(get('settingsPanel').open,true);
+assert.equal(get('settingsGeneralPanel').hidden,false);
+get('settingsDownloadTab').events.click();
+assert.equal(get('settingsGeneralPanel').hidden,true);
+assert.equal(get('settingsDownloadPanel').hidden,false);
 get('setGamePath').value='draft';
+get('settingsDownloadTab').events.keydown({key:'ArrowDown',preventDefault(){}});
+assert.equal(get('settingsBackgroundPanel').hidden,false);
+assert.equal(get('setGamePath').value,'draft','switching settings tabs preserves the draft');
 context.applyInit({frames:[],gamePath:'saved',serverUrl:'http://localhost'});
 assert.equal(get('setGamePath').value,'draft','background snapshots preserve settings draft');
 const count=messages.length;
@@ -51,8 +60,14 @@ assert.equal(get('setGamePath').value,'new-folder');
 get('setServerUrl').value='file:///invalid';
 get('settingsForm').events.submit({preventDefault(){}});
 assert.equal(messages.length,count,'invalid server URL must not be sent');
+assert.equal(get('settingsGeneralPanel').hidden,false,'invalid input returns to its tab');
+assert.match(get('settingsMessage').textContent,/服务器地址/);
 context.handleHost({type:'settings_saved',ok:false,message:'busy'});
-assert.equal(get('settingsPanel').classList.contains('open'),true);
+assert.equal(get('settingsPanel').open,true);
+assert.equal(get('settingsMessage').textContent,'busy');
 context.handleHost({type:'settings_saved'});
-assert.equal(get('settingsPanel').classList.contains('open'),false);
+assert.equal(get('settingsPanel').open,false);
+context.openSettings();
+get('settingsPanel').events.cancel({preventDefault(){}});
+assert.equal(get('settingsPanel').open,false,'Escape closes the settings dialog');
 console.log('Launcher UI tests passed: progress, update details, errors, busy guards, settings drafts and background lifecycle.');

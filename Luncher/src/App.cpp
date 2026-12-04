@@ -32,8 +32,8 @@
 namespace {
 
 constexpr UINT WM_APP_EVENT = WM_APP + 1;
-constexpr int kDefaultWidth = 1280;
-constexpr int kDefaultHeight = 760;
+constexpr int kDefaultWidth = 1536;
+constexpr int kDefaultHeight = 912;
 constexpr int kTitleBarHeight = 46;
 // 左侧品牌区与右侧按钮区：这两个区域让鼠标事件透传给 WebView2
 constexpr int kDragLeftZone = 210;
@@ -181,6 +181,13 @@ bool App::init(HINSTANCE hInstance) {
         coInit_ = true;
     }
 
+    const std::string launcherDir = exeDirectory();
+    runtimeDir_ = joinPath(launcherDir, "app");
+    // 分发目录内的 Launcher.exe 与运行时资源同级。单文件版仍使用 app 子目录。
+    if (GetFileAttributesW(u8w(joinPath(launcherDir, "runtime_version.json")).c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(u8w(joinPath(launcherDir, "ui\\index.html")).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        runtimeDir_ = launcherDir;
+    }
     cfg_ = ConfigStore::load(configPath());
     if (cfg_.launcherVersion != CLOUD_LAUNCHER_VERSION) {
         cfg_.launcherVersion = CLOUD_LAUNCHER_VERSION;
@@ -251,12 +258,20 @@ int App::run() {
 }
 
 bool App::createWindow() {
-    int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - kDefaultWidth) / 2);
-    int y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - kDefaultHeight) / 2);
+    RECT workArea{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        workArea = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    const int workWidth = workArea.right - workArea.left;
+    const int workHeight = workArea.bottom - workArea.top;
+    const int width = std::min(kDefaultWidth, workWidth);
+    const int height = std::min(kDefaultHeight, workHeight);
+    const int x = workArea.left + (workWidth - width) / 2;
+    const int y = workArea.top + (workHeight - height) / 2;
     hwnd_ = CreateWindowExW(
         WS_EX_APPWINDOW, L"CloudLauncherWebViewWnd", L"CloudUpdate 启动器",
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
-        x, y, kDefaultWidth, kDefaultHeight, nullptr, nullptr, hInst_, this);
+        x, y, width, height, nullptr, nullptr, hInst_, this);
     if (!hwnd_) return false;
 
     // Win11 圆角窗口（不支持时忽略）
@@ -1075,7 +1090,7 @@ void App::saveLocalBackgroundVersion(const std::string& version) {
 }
 
 std::string App::runtimePath(const std::string& rel) const {
-    return joinPath(joinPath(exeDirectory(), "app"), rel);
+    return joinPath(runtimeDir_, rel);
 }
 
 std::string App::readLocalRuntimeVersion() const {
@@ -1185,8 +1200,9 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         return true;
     }
 
+    const bool portable = runtimeDir_ == exeDirectory();
     bool downloaded = false;
-    createDirectories(runtimePath(""));
+    createDirectories(runtimeDir_);
     int64_t totalBytes = 0;
     for (const Json& f : files.arr) totalBytes += static_cast<int64_t>(f.getNumber("size"));
     int64_t doneBytes = 0;
@@ -1199,7 +1215,9 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         if (fileUrl.rfind("http", 0) != 0) fileUrl = httpUrlJoin(cfg_.serverUrl, fileUrl);
 
         bootstrapText_ = "正在下载 " + rel + " …";
-        const std::string dest = runtimePath(rel);
+        // 分发目录的本机配置与运行时资源同级，服务器配置单独保存。
+        const bool serverConfig = portable && _stricmp(rel.c_str(), "launcher_config.json") == 0;
+        const std::string dest = runtimePath(serverConfig ? "config\\launcher_config.json" : rel);
         std::string dir = dest;
         auto pos = dir.find_last_of("\\/");
         if (pos != std::string::npos) dir = dir.substr(0, pos);
@@ -1261,8 +1279,8 @@ bool App::syncRuntime(bool blocking, std::string& err) {
 }
 
 bool App::bootstrapRuntime() {
-    // app/ui 已存在则无需初始化
-    if (GetFileAttributesA(runtimePath("ui\\index.html").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    // 已有运行时界面时可以直接打开启动器。
+    if (GetFileAttributesW(u8w(runtimePath("ui\\index.html")).c_str()) != INVALID_FILE_ATTRIBUTES) {
         return true;
     }
     bootstrapActive_ = true;

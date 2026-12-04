@@ -88,6 +88,8 @@
     <None Include="ui\index.html" />
     <None Include="ui\style.css" />
     <None Include="ui\app.js" />
+    <None Include="ui\Main.png" />
+    <None Include="ui\game-icon.png" />
     <None Include="ui\launcher.ico" />
   </ItemGroup>
   <ItemGroup>
