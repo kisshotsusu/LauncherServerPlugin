@@ -224,9 +224,7 @@ void FCloudUpdateService::ParseVersionsIndex(const TSharedPtr<FJsonObject>& InJs
 		// 绝不能直接把记录写成"最新的基础包版本"：那会删掉文件却声称已是最新，
 		// 之后既不会再下载也不会激活（表现为"服务器有新基础包，但客户端永远更新不了"）。
 		const UCloudUpdateSettings* Settings = UCloudUpdateSettings::Get();
-		const FString InitialVersion = Settings
-			? (Settings->InitialResourceVersionId.IsEmpty() ? Settings->CurrentVersionId : Settings->InitialResourceVersionId)
-			: FString();
+		const FString InitialVersion = Settings ? Settings->InitialResourceVersionId : FString();
 		const FString PreviousVersion = ChooseRollbackTargetVersion(RevokedVersion, Candidates, InitialVersion);
 		UE_LOG(LogCloudUpdate, Warning, TEXT("被撤销版本 %s：删除本地文件并回退到 %s（无更低可用版本时回退到初始版本，以便重新下载最新基础包）"),
 			*RevokedVersion, PreviousVersion.IsEmpty() ? TEXT("<初始版本>") : *PreviousVersion);
@@ -249,7 +247,13 @@ void FCloudUpdateService::ParseVersionsIndex(const TSharedPtr<FJsonObject>& InJs
  const FCloudUpdateVersionInfo* ResourceBase = nullptr;
  for (const FCloudUpdateVersionInfo& Info : AllVersions)
   if (Info.Type == TEXT("resource") && (!ResourceBase || IsVersionNewer(Info.ResourceVersion, ResourceBase->ResourceVersion))) ResourceBase = &Info;
- if (ResourceBase && IsVersionNewer(ResourceBase->ResourceVersion, ResourceBaseline))
+ bool bNeedsInitialResourceInstall = false;
+#if PLATFORM_ANDROID
+ bNeedsInitialResourceInstall = UCloudUpdateSettings::Get()->bSelectGameInstanceFromResources && !UpdatePlan.bRestartRequired &&
+  GetStartupGameInstanceDecision().StartsWith(TEXT("bootstrap |")) && !WasSafeModeTriggered();
+#endif
+ if (ResourceBase && (IsVersionNewer(ResourceBase->ResourceVersion, ResourceBaseline) ||
+  (bNeedsInitialResourceInstall && ResourceBase->ResourceVersion == ResourceBaseline)))
  {
   Pending.Add(*ResourceBase);
   ResourceBaseline = ResourceBase->ResourceVersion;
@@ -554,6 +558,15 @@ void FCloudUpdateService::OnPakFilesInfoFetched(const TSharedPtr<FJsonObject>& I
 void FCloudUpdateService::ParseDescriptor(const TSharedPtr<FJsonObject>& InJson)
 {
  if (!ReadDescriptorFiles(InJson, PendingFiles)) { PendingFiles.Reset(); return; }
+#if PLATFORM_ANDROID
+ FString Conflict;
+ if (!FilterPackagedContainers(PendingFiles, Conflict))
+ {
+  UE_LOG(LogCloudUpdate, Warning, TEXT("资源清单试图替换 APK 内的容器：%s"), *Conflict);
+  PendingFiles.Reset();
+  return;
+ }
+#endif
  InJson->TryGetStringField(TEXT("resourceVersion"), PendingResourceVersion);
  InJson->TryGetBoolField(TEXT("restartRequired"), bRestartRequired);
  for (const FCloudDownloadFile& File : PendingFiles)

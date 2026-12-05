@@ -134,7 +134,7 @@ bool HasInstalledResources(const UCloudUpdateSettings& Settings, TArray<FString>
     Record->TryGetStringField(TEXT("installedGameVersion"), GameVersion);
     Record->TryGetStringField(TEXT("pendingResourceVersionId"), ResourceVersion);
     if (ResourceVersion.IsEmpty()) Record->TryGetStringField(TEXT("resourceVersionId"), ResourceVersion);
-    const FString CurrentGame = Settings.GameVersionOverride.IsEmpty() ? GetDefault<UGeneralProjectSettings>()->ProjectVersion : Settings.GameVersionOverride;
+    const FString CurrentGame = GetDefault<UGeneralProjectSettings>()->ProjectVersion;
     if (Platform.IsEmpty())
     {
         OutReason = TEXT("无法识别运行时平台");
@@ -173,7 +173,7 @@ bool HasInstalledResources(const UCloudUpdateSettings& Settings, TArray<FString>
                 OutReason = FString::Printf(TEXT("资源记录 %s 条目缺少 path"), Key);
                 return false;
             }
-            Manifest.Add(Path, Value->AsObject());
+            Manifest.Add(CloudUpdatePrivate::GetResourceRecordFilePath(Path), Value->AsObject());
         }
     }
     if (Manifest.IsEmpty())
@@ -197,7 +197,7 @@ bool HasInstalledResources(const UCloudUpdateSettings& Settings, TArray<FString>
     {
         if (!Value.IsValid() || Value->Type != EJson::Object) continue;
         FString Path; Value->AsObject()->TryGetStringField(TEXT("path"), Path);
-        if (!Path.IsEmpty()) Manifest.Add(Path, Value->AsObject());
+        if (!Path.IsEmpty()) Manifest.Add(CloudUpdatePrivate::GetResourceRecordFilePath(Path), Value->AsObject());
     }
     FString FallbackDetail;
     if (ValidateStartupManifestDetailed(Manifest, OutPaks, FallbackDetail, true))
@@ -415,7 +415,7 @@ void CloudUpdatePrivate::SelectStartupGameInstance()
         for (const FString& Pak : Paks)
         {
             const bool AlreadyMounted = Mounted.ContainsByPredicate([&Pak](const FString& Item)
-                { return FPaths::IsSamePath(FPaths::ConvertRelativePathToFull(Item), FPaths::ConvertRelativePathToFull(Pak)); });
+                { return FPaths::IsSamePath(GetResourceRecordFilePath(Item), Pak); });
             if (!AlreadyMounted && !PakFile->Mount(*Pak, UFlibPakHelper::GetPakOrderByPakPath(Pak), nullptr))
             {
                 RecordStartupGameInstanceDecision(TEXT("bootstrap"), Settings->ResourceGameInstanceClass.ToString(), BootstrapUsedPath,

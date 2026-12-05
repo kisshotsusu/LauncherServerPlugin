@@ -86,7 +86,7 @@ bool FCloudDownloadStream::OpenResponse()
  if (TotalSize > 0) KnownTotal = TotalSize;
  Writer.Reset(IFileManager::Get().CreateFileWriter(*Path, Start > 0 ? FILEWRITE_Append : 0));
  if (!Writer) return false;
- BytesWritten = Start;
+ BytesWritten = ResponseStart = Start;
  TSharedRef<FJsonObject> Meta = MakeShared<FJsonObject>();
  Meta->SetStringField(TEXT("identity"), Identity);
  // 206 未回 ETag/Last-Modified 时不能把已存的验证标记清空，否则下次续传没有 If-Range，
@@ -124,10 +124,11 @@ void FCloudDownloadStream::Finish(bool bConnected)
   && (ResponseEnd < 0 || BytesWritten == ResponseEnd) && (TotalSize < 0 || BytesWritten == TotalSize);
  bFinished = true;
 }
-void FCloudDownloadStream::Snapshot(int64& Bytes, int64& Total, bool& Finished, bool& Success)
+void FCloudDownloadStream::Snapshot(int64& Bytes, int64& Total, bool& Finished, bool& Success, int64* OutResponseBytes)
 {
  FScopeLock Lock(&Mutex);
  Bytes = bOpened ? BytesWritten : Offset; Total = TotalSize; Finished = bFinished; Success = bSuccess;
+ if (OutResponseBytes) *OutResponseBytes = bOpened ? BytesWritten - ResponseStart : 0;
 }
 void FCloudDownloadStream::Discard()
 {

@@ -15,6 +15,7 @@ namespace CloudUpdatePrivate
  FString GetRuntimeUpdatePlatform();
  FString NormalizeCookPlatform(const FString& SourcePlatform);
  FString GetUpdatePakDirectory();
+ FString GetResourceRecordFilePath(const FString& FilePath);
  bool MatchesResponsePlatform(const TSharedPtr<FJsonObject>& Json, const FString& Platform);
 	FString BytesToHex(const uint8* InBytes, int32 InCount);
 	bool ComputeFileHash(const FString& InPath, int64& OutSize, FString& OutHash);

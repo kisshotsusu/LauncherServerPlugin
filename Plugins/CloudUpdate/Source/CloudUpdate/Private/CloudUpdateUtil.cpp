@@ -42,6 +42,17 @@ namespace CloudUpdatePrivate
   return FPaths::ProjectContentDir() / TEXT("Paks");
 #endif
  }
+ FString GetResourceRecordFilePath(const FString& FilePath)
+ {
+  if (FilePath.IsEmpty()) return FString();
+  const FString FullPath = FPaths::ConvertRelativePathToFull(FilePath);
+#if PLATFORM_ANDROID
+  // Java commits the manifest before Unreal can interpret engine-relative paths.
+  return FPlatformFileManager::Get().GetPlatformPhysical().ConvertToAbsolutePathForExternalAppForWrite(*FullPath);
+#else
+  return FullPath;
+#endif
+ }
  bool MatchesResponsePlatform(const TSharedPtr<FJsonObject>& Json, const FString& Platform)
  {
   if (!Json.IsValid()) return false;

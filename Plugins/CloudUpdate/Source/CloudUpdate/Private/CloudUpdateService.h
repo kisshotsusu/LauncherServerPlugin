@@ -110,6 +110,8 @@ private:
  TArray<FTransfer> Transfers;
  int32 ActiveTransfer = INDEX_NONE;
  uint32 TransferGeneration = 0;
+ double TransferRateSampleTime = 0.0;
+ int64 TransferRateSampleBytes = 0;
  FString PendingResourceVersion;
  FString LocalVersionRecordPath;
  FString GetVersionRecordPath() const;
@@ -119,6 +121,9 @@ private:
  void ResolveNextPlanDescriptor();
  void FinishPlan(bool bSuccess, const FString& Message);
  bool ReadDescriptorFiles(const TSharedPtr<FJsonObject>& Json, TArray<FCloudDownloadFile>& OutFiles) const;
+#if PLATFORM_ANDROID
+ bool FilterPackagedContainers(TArray<FCloudDownloadFile>& Files, FString& OutConflict) const;
+#endif
  FString ResolveRemoteUrl(const FString& Url) const;
 
  // ---------- 局域网回退 ----------
@@ -145,7 +150,7 @@ private:
  mutable FString LanFallbackAppliedReason;
  void InitializeTransferSession(const TArray<FPlannedVersion>& Versions);
  void StartTrackedDownload(const FCloudDownloadFile& File, const FString& Path, TFunction<void(bool)> Callback, bool bFallback = false);
- void UpdateTransferProgress(uint32 Generation, int64 Done, int64 Total);
+ void UpdateTransferProgress(uint32 Generation, int64 Done, int64 Total, int64 NetworkBytes = 0);
  void CompleteTransfer(uint32 Generation, bool bSuccess);
  void BroadcastDownloadProgress();
  void BeginMerge(const FString& File);
@@ -182,7 +187,7 @@ private:
 	 */
 	void DownloadFileTo(const FString& InUrl, const FString& InTargetPath, int32 InRetriesLeft,
 		TFunction<void(bool)> InCallback,
-		TFunction<void(int64 /*BytesDone*/, int64 /*TotalBytes*/)> InProgress = nullptr,
+		TFunction<void(int64 /*BytesDone*/, int64 /*TotalBytes*/, int64 /*NewNetworkBytes*/)> InProgress = nullptr,
         const FString& ExpectedHash = TEXT(""), int64 ExpectedSize = -1,
         bool bAllowLanRetry = true, bool bSkipInstalledCheck = false);
 

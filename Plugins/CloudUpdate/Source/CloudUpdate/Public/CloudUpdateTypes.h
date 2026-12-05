@@ -277,6 +277,9 @@ struct CLOUDUPDATE_API FCloudUpdatePlan
  /** The plan query could not reach the server to fetch the update index. */
  UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
  bool bServerUnavailable = false;
+
+ UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
+ bool bStartupCheckFailed = false;
 };
 
 /** Logical download totals across every version in this update session; progress is 0..1. */
@@ -311,6 +314,14 @@ struct CLOUDUPDATE_API FCloudDownloadProgressInfo
 
  UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
  int64 CurrentFileTotalBytes = 0;
+
+ /** Actual transfer rate. Resumed or already installed bytes do not contribute. */
+ UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
+ double DownloadBytesPerSecond = 0.0;
+
+ /** -1 while the remaining byte count or download rate is unknown. */
+ UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
+ double EstimatedRemainingSeconds = -1.0;
 
  UPROPERTY(BlueprintReadOnly, Category = "CloudUpdate")
  float FileProgress = 0.0f;

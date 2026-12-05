@@ -36,7 +36,7 @@ FString FCloudUpdateService::ResolveRemoteUrl(const FString& Url) const
  }
  // 所有请求（清单/版本/文件下载）都经过这里，且服务器返回的绝对地址也可能指向 127.0.0.1，
  // 所以局域网回退必须作用在"最终 URL"上，而不是只改 GetServerUrl()。
- return ApplyLanFallback(Resolved);
+ return Resolved;
 }
 
 FString FCloudUpdateService::ApplyLanFallback(const FString& InUrl) const
@@ -49,7 +49,8 @@ FString FCloudUpdateService::ApplyLanFallback(const FString& InUrl) const
 #endif
 
  const FCloudUrlParts Parts = ParseCloudUrl(InUrl);
- if (!Parts.bValid) return InUrl;
+ // HTTPS should use its configured origin even when a DNS proxy returns a fake/local IP.
+ if (!Parts.bValid || Parts.Scheme.Equals(TEXT("https"), ESearchCase::IgnoreCase)) return InUrl;
 
  const FString CacheKey = FString::Printf(TEXT("%s:%d"), *Parts.Host.ToLower(), Parts.Port);
  const double Now = FPlatformTime::Seconds();
@@ -94,6 +95,7 @@ FString FCloudUpdateService::ApplyLanFallback(const FString& InUrl) const
  if (!bLanFallbackApplied) return InUrl;
 
  FCloudUrlParts Effective = Parts;
+ if (Decision.bSticky) Effective.Scheme = ParseCloudUrl(Settings->LanServerUrl).Scheme;
  Effective.Host = Decision.ReplacementHost;
  Effective.Port = Decision.ReplacementPort;
  const FString Result = ComposeCloudUrl(Effective);
@@ -111,6 +113,8 @@ bool FCloudUpdateService::GetLanFallbackUrl(const FString& InUrl, FString& OutUr
  const FCloudUrlParts Original = ParseCloudUrl(InUrl);
  const FCloudUrlParts Lan = ParseCloudUrl(Settings->LanServerUrl);
  if (!Original.bValid || !Lan.bValid) return false;
+ if (Original.Scheme == TEXT("https") && Lan.Scheme == TEXT("http") &&
+  (!Settings->ServerToken.IsEmpty() || !Settings->CustomHeaders.IsEmpty())) return false;
  const int32 EffectiveLanPort = Lan.Port > 0 ? Lan.Port : Original.Port;
  // 已经在局域网地址上：不再改写，避免自转发/重复兜底。
  if (Lan.Host.Equals(Original.Host, ESearchCase::IgnoreCase) && EffectiveLanPort == Original.Port) return false;
@@ -118,6 +122,7 @@ bool FCloudUpdateService::GetLanFallbackUrl(const FString& InUrl, FString& OutUr
  // 一致的端口做兜底，否则一个可用的本机服务会被改写到一个不存在的局域网端口上。
  if (IsLoopbackHost(Original.Host) && Lan.Port > 0 && Original.Port > 0 && Original.Port != Lan.Port) return false;
  FCloudUrlParts Effective = Original;
+ Effective.Scheme = Lan.Scheme;
  Effective.Host = Lan.Host;
  Effective.Port = EffectiveLanPort;
  OutUrl = ComposeCloudUrl(Effective);
@@ -130,7 +135,7 @@ void FCloudUpdateService::RememberLanFallback(const FString& InOriginalUrl) cons
  if (!Settings || Settings->LanServerUrl.IsEmpty()) return;
  const FCloudUrlParts Original = ParseCloudUrl(InOriginalUrl);
  const FCloudUrlParts Lan = ParseCloudUrl(Settings->LanServerUrl);
- if (!Original.bValid || !Lan.bValid) return;
+ if (!Original.bValid || !Lan.bValid || Original.Scheme == TEXT("https")) return;
  FLanFallbackDecision Decision;
  Decision.ReplacementHost = Lan.Host;
  Decision.ReplacementPort = Lan.Port > 0 ? Lan.Port : Original.Port;
@@ -217,6 +222,34 @@ bool FCloudUpdateService::ReadDescriptorFiles(const TSharedPtr<FJsonObject>& Jso
  return true;
 }
 
+#if PLATFORM_ANDROID
+bool FCloudUpdateService::FilterPackagedContainers(TArray<FCloudDownloadFile>& Files, FString& OutConflict) const
+{
+ const FString PackagedPakDir = FPaths::ProjectContentDir() / TEXT("Paks");
+ for (int32 Index = Files.Num() - 1; Index >= 0; --Index)
+ {
+  const FCloudDownloadFile& File = Files[Index];
+  if (File.Kind != ECloudDownloadKind::ContentPak && File.Kind != ECloudDownloadKind::IoStoreContainer) continue;
+  const FString Name = IsBinaryPatchEntry(File) ? FCloudBinaryMerge::GetBaseFileName(File.FileName) : File.FileName;
+  const FString PackagedPath = PackagedPakDir / Name;
+  const int64 PackagedSize = IFileManager::Get().FileSize(*PackagedPath);
+  if (PackagedSize < 0) continue;
+
+  // The engine mounts these APK containers before Saved/Paks. Never install a second copy there.
+  int64 ActualSize = 0;
+  FString ActualHash;
+  if (IsBinaryPatchEntry(File) || !File.bSizeKnown || File.FileSize != PackagedSize || File.Hash.IsEmpty() ||
+   !ComputeFileHash(PackagedPath, ActualSize, ActualHash) || !ActualHash.Equals(File.Hash, ESearchCase::IgnoreCase))
+  {
+   OutConflict = Name;
+   return false;
+  }
+  Files.RemoveAt(Index);
+ }
+ return true;
+}
+#endif
+
 void FCloudUpdateService::QueryUpdatePlan()
 {
  if (bBusy)
@@ -250,6 +283,17 @@ void FCloudUpdateService::ResolveNextPlanDescriptor()
   if (!Self->ReadDescriptorFiles(Json, Version.Files)) { Self->FinishPlan(false, TEXT("文件清单缺失、重复或路径无效：") + Info.VersionId); return; }
   const bool bGamePackage = Info.Type == TEXT("full");
   const bool bCompatible = Version.Info.RequiredGameVersion.IsEmpty() || Version.Info.RequiredGameVersion == Self->GetLocalGameVersion();
+#if PLATFORM_ANDROID
+  if (!bGamePackage && bCompatible && !Self->UpdatePlan.bResourceUpdateRequiresGame)
+  {
+   FString Conflict;
+   if (!Self->FilterPackagedContainers(Version.Files, Conflict))
+   {
+    UE_LOG(LogCloudUpdate, Warning, TEXT("资源清单试图替换 APK 内的容器：%s"), *Conflict);
+    Self->UpdatePlan.bResourceUpdateRequiresGame = true;
+   }
+  }
+#endif
   if (!bGamePackage && (!bCompatible || Self->UpdatePlan.bResourceUpdateRequiresGame)) Self->UpdatePlan.bResourceUpdateRequiresGame = true;
   else
   {
@@ -292,7 +336,8 @@ void FCloudUpdateService::FinishPlan(bool bSuccess, const FString& Message)
  const bool bLatest = bResolvingLatestUpdate;
  const bool bSize = bQueryingUpdateSize;
  const bool bPlanOnly = bQueryingPlan;
- UpdatePlan.bServerUnavailable &= bPlanOnly && !bSuccess && !bCancelled;
+ UpdatePlan.bStartupCheckFailed = bPlanOnly && !bSuccess && !bCancelled;
+ UpdatePlan.bServerUnavailable &= UpdatePlan.bStartupCheckFailed;
  bResolvingLatestUpdate = bQueryingUpdateSize = bQueryingPlan = false;
  if (!bSuccess) PlannedVersions.Reset();
  const FCloudUpdatePlan Plan = UpdatePlan;
@@ -338,6 +383,8 @@ void FCloudUpdateService::InitializeTransferSession(const TArray<FPlannedVersion
  ActiveTransfer = INDEX_NONE;
  ++TransferGeneration;
  DownloadProgress = FCloudDownloadProgressInfo();
+ TransferRateSampleTime = FPlatformTime::Seconds();
+ TransferRateSampleBytes = 0;
  MergeProgress = FCloudMergeProgressInfo();
  bTransferSessionActive = true;
  DownloadProgress.bActive = true;
@@ -372,6 +419,15 @@ void FCloudUpdateService::BroadcastDownloadProgress()
   DownloadProgress.CompletedFiles += Transfer.bCompleted ? 1 : 0;
   DownloadProgress.FailedFiles += Transfer.bFailed ? 1 : 0;
  }
+ if (!DownloadProgress.bActive) DownloadProgress.DownloadBytesPerSecond = 0.0;
+ const int64 RemainingBytes = FMath::Max<int64>(DownloadProgress.TotalBytes - DownloadProgress.DownloadedBytes, 0);
+ DownloadProgress.EstimatedRemainingSeconds = -1.0;
+ if (DownloadProgress.bActive && DownloadProgress.bTotalBytesKnown && DownloadProgress.FailedFiles == 0)
+ {
+  if (RemainingBytes == 0) DownloadProgress.EstimatedRemainingSeconds = 0.0;
+  else if (DownloadProgress.DownloadBytesPerSecond > 0.0)
+   DownloadProgress.EstimatedRemainingSeconds = RemainingBytes / DownloadProgress.DownloadBytesPerSecond;
+ }
  DownloadProgress.FileProgress = Transfers.Num() > 0 ? static_cast<float>(DownloadProgress.CompletedFiles) / Transfers.Num() : 0.0f;
  DownloadProgress.ByteProgress = !DownloadProgress.bTotalBytesKnown ? -1.0f :
   (DownloadProgress.TotalBytes > 0 ? FMath::Clamp(static_cast<float>(static_cast<double>(DownloadProgress.DownloadedBytes) / DownloadProgress.TotalBytes), 0.0f, 1.0f) :
@@ -394,13 +450,22 @@ void FCloudUpdateService::BroadcastDownloadProgress()
  }
 }
 
-void FCloudUpdateService::UpdateTransferProgress(uint32 Generation, int64 Done, int64 Total)
+void FCloudUpdateService::UpdateTransferProgress(uint32 Generation, int64 Done, int64 Total, int64 NetworkBytes)
 {
  if (!bTransferSessionActive || Generation != TransferGeneration || !Transfers.IsValidIndex(ActiveTransfer)) return;
  FTransfer& Transfer = Transfers[ActiveTransfer];
  if (Total >= 0) { Transfer.Size = Total; Transfer.bSizeKnown = true; }
  Transfer.Bytes = FMath::Max<int64>(Done, 0);
  if (Transfer.bSizeKnown) Transfer.Bytes = FMath::Min(Transfer.Bytes, Transfer.Size);
+ TransferRateSampleBytes += FMath::Max<int64>(NetworkBytes, 0);
+ const double Now = FPlatformTime::Seconds();
+ const double Elapsed = Now - TransferRateSampleTime;
+ if (Elapsed >= 1.0)
+ {
+  DownloadProgress.DownloadBytesPerSecond = TransferRateSampleBytes / Elapsed;
+  TransferRateSampleTime = Now;
+  TransferRateSampleBytes = 0;
+ }
  BroadcastDownloadProgress();
 }
 
@@ -437,12 +502,12 @@ void FCloudUpdateService::StartTrackedDownload(const FCloudDownloadFile& File, c
    Self->CompleteTransfer(Generation, bSuccess);
    if (Callback) Callback(bSuccess);
   },
-  [WeakThis, Generation](int64 Done, int64 Total)
+  [WeakThis, Generation](int64 Done, int64 Total, int64 NetworkBytes)
   {
-   auto Report = [WeakThis, Generation, Done, Total]()
+   auto Report = [WeakThis, Generation, Done, Total, NetworkBytes]()
    {
     const auto Self = WeakThis.Pin();
-    if (Self) Self->UpdateTransferProgress(Generation, Done, Total);
+    if (Self) Self->UpdateTransferProgress(Generation, Done, Total, NetworkBytes);
    };
    if (IsInGameThread()) Report(); else AsyncTask(ENamedThreads::GameThread, MoveTemp(Report));
   }, bFallback ? File.FallbackHash : File.Hash, bFallback ? (File.bFallbackSizeKnown ? File.FallbackFileSize : -1) : (File.bSizeKnown ? File.FileSize : -1));

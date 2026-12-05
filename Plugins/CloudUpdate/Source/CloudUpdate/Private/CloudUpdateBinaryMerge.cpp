@@ -139,8 +139,8 @@ int32 FCloudBinaryMerge::FinalizePendingMerges(const FString& InDirectory, bool 
 {
 	// Android commits only completed manifest transactions before engine mounting.
 #if PLATFORM_ANDROID
-    return 0;
-#endif
+	return 0;
+#else
 	TArray<FString> Pending;
 	IFileManager::Get().FindFilesRecursive(Pending, *InDirectory, TEXT("*.pending"), /*Files=*/true, /*Dirs=*/false, bIncludeSubdirectories);
 
@@ -277,6 +277,7 @@ int32 FCloudBinaryMerge::FinalizePendingMerges(const FString& InDirectory, bool 
 		UE_LOG(LogCloudUpdate, Log, TEXT("FinalizePendingMerges：成功交换 %d 个暂存补丁"), Swapped);
 	}
 	return Swapped;
+#endif
 }
 
 TArray<FString> FCloudBinaryMerge::FindPatchFiles(const FString& InDirectory, bool bIncludeSubdirectories)

@@ -52,6 +52,8 @@ bool FCloudUpdateScreenTest::RunTest(const FString& Parameters)
   const FName InstalledMap(TEXT("/CloudUpdate/Maps/L_CloudUpdate"));
   FCloudUpdatePlan OfflinePlan;
   TestFalse(TEXT("A generic plan failure does not permit offline startup"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
+  OfflinePlan.bStartupCheckFailed = true;
+  TestTrue(TEXT("A completed check failure permits an installed map"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
   OfflinePlan.bServerUnavailable = true;
   TestTrue(TEXT("An unreachable server permits an installed map"), Screen->CanStartLocalGame(InstalledMap, OfflinePlan));
   TestFalse(TEXT("A missing map cannot be started offline"), Screen->CanStartLocalGame(FName(TEXT("/CloudUpdate/Maps/MissingOfflineMap")), OfflinePlan));

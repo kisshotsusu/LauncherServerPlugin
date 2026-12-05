@@ -4,6 +4,7 @@
 #include "CloudUpdate.h"
 #include "Engine/World.h"
 #include "Misc/PackageName.h"
+#include "Misc/PackagePath.h"
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
 #include "Components/ProgressBar.h"
@@ -170,7 +171,7 @@ void UCloudUpdateScreen::PlanReady(bool bSuccess, const FCloudUpdatePlan& Plan, 
 bool UCloudUpdateScreen::CanStartLocalGame(FName LocalGameMap, const FCloudUpdatePlan& Plan) const
 {
  if (!BoundSubsystem || BoundSubsystem->IsBusy() || BoundSubsystem->IsSafeModeActive() ||
-  !Plan.bServerUnavailable || Plan.bValid || Plan.bGameUpdateRequired || Plan.bResourceUpdateRequiresGame ||
+  !(Plan.bStartupCheckFailed || Plan.bServerUnavailable) || Plan.bValid || Plan.bGameUpdateRequired || Plan.bResourceUpdateRequiresGame ||
   Plan.bRestartRequired || !BoundSubsystem->GetPendingResourceVersion().IsEmpty())
  {
   return false;
@@ -185,7 +186,9 @@ bool UCloudUpdateScreen::CanStartLocalGame(FName LocalGameMap, const FCloudUpdat
 #endif
 
  const FString MapPackage = LocalGameMap.ToString();
- return FPackageName::IsValidLongPackageName(MapPackage) && FPackageName::DoesPackageExist(MapPackage);
+ FPackagePath PackagePath;
+ return FPackageName::IsValidLongPackageName(MapPackage) &&
+  FPackagePath::TryFromPackageName(MapPackage, PackagePath) && FPackageName::DoesPackageExist(PackagePath);
 }
 
 void UCloudUpdateScreen::ShowStartupFailure(FName LocalGameMap)
@@ -196,9 +199,10 @@ void UCloudUpdateScreen::ShowStartupFailure(FName LocalGameMap)
  {
   EnterButton->SetVisibility(bCanStartLocalGame ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
  }
- if (!Plan.bServerUnavailable || Plan.bValid) return;
+ if (!BoundSubsystem || !(Plan.bStartupCheckFailed || Plan.bServerUnavailable) || Plan.bValid) return;
 
- PutText(this, TEXT("StartupHeadlineText"), LOCTEXT("OfflineHeadline", "无法连接更新服务器"));
+ PutText(this, TEXT("StartupHeadlineText"), Plan.bServerUnavailable ? LOCTEXT("OfflineHeadline", "无法连接更新服务器") :
+  LOCTEXT("StartupCheckFailed", "检查更新失败"));
  FText Detail = LOCTEXT("OfflineMissing", "当前没有可启动的本地游戏。恢复连接后可以重试更新。");
  if (bCanStartLocalGame)
  {
@@ -270,8 +274,20 @@ void UCloudUpdateScreen::DownloadChanged(const FCloudDownloadProgressInfo& Progr
  if (Progress.bActive) bApplying = true;
  PutProgress(this,TEXT("DownloadProgress"), Progress.bTotalBytesKnown ? Progress.ByteProgress : Progress.FileProgress, Progress.bActive && !Progress.bTotalBytesKnown);
  PutProgress(this,TEXT("FileProgress"),Progress.CurrentFileProgress,Progress.bActive && Progress.CurrentFileTotalBytes <= 0);
- PutText(this,TEXT("DownloadText"), FText::Format(Progress.bTotalBytesKnown ? LOCTEXT("DownloadKnown", "下载  {0} / {1} · 文件 {2}/{3}") : LOCTEXT("DownloadUnknown", "已下载 {0} · 总大小待确认 · 文件 {2}/{3}"),
-  BytesText(Progress.DownloadedBytes),BytesText(Progress.TotalBytes),FText::AsNumber(Progress.CompletedFiles),FText::AsNumber(Progress.TotalFiles)));
+ FText DownloadText = FText::Format(Progress.bTotalBytesKnown ? LOCTEXT("DownloadKnown", "下载  {0} / {1} · 文件 {2}/{3}") : LOCTEXT("DownloadUnknown", "已下载 {0} · 总大小待确认 · 文件 {2}/{3}"),
+  BytesText(Progress.DownloadedBytes),BytesText(Progress.TotalBytes),FText::AsNumber(Progress.CompletedFiles),FText::AsNumber(Progress.TotalFiles));
+ if (Progress.bActive)
+ {
+  FText Remaining = LOCTEXT("RemainingUnknown", "计算中");
+  if (Progress.EstimatedRemainingSeconds >= 0.0)
+  {
+   const int64 Seconds = FMath::CeilToInt64(FMath::Min(Progress.EstimatedRemainingSeconds, double(MAX_int32)));
+   Remaining = FText::FromString(FString::Printf(TEXT("%02lld:%02lld:%02lld"), Seconds / 3600, Seconds / 60 % 60, Seconds % 60));
+  }
+  DownloadText = FText::Format(LOCTEXT("DownloadWithRate", "{0}\n速度 {1}/s · 预计剩余 {2}"),
+   DownloadText, BytesText(static_cast<int64>(Progress.DownloadBytesPerSecond)), Remaining);
+ }
+ PutText(this,TEXT("DownloadText"), DownloadText);
  PutText(this,TEXT("FileProgressText"),FText::Format(LOCTEXT("CurrentFile", "{0}\n{1} / {2}"),FText::FromString(Progress.CurrentFile),BytesText(Progress.CurrentFileBytes),
   Progress.CurrentFileTotalBytes > 0 ? BytesText(Progress.CurrentFileTotalBytes) : LOCTEXT("FileSizeUnknown", "大小待确认")));
  RefreshButtons();

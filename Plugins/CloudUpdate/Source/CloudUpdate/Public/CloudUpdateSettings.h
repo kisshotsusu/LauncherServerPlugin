@@ -108,17 +108,9 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "本地安装根目录覆盖（可选）"))
 	FString LocalRootOverride;
 
- /** Initial resource release installed with this build. Empty migrates the old CurrentVersionId. */
- UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "初始资源版本号"))
- FString InitialResourceVersionId;
-
- /** Optional installed binary version. Empty uses Project Settings / Project Version. Never advanced by resource updates. */
- UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "游戏包版本覆盖（可选）"))
- FString GameVersionOverride;
-
-	/** 当前本地版本号，更新成功后会自动写入 Saved/CloudUpdate/local_version.json */
-	UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "当前版本号"))
-	FString CurrentVersionId;
+	/** 构建自带的初始资源版本号（留空则无初始资源版本，由服务端拉取最新资源包）。程序包版本统一读取项目设置中的 Project Version。 */
+	UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "初始资源版本号"))
+	FString InitialResourceVersionId;
 
 	/** 完整性检查时忽略的路径前缀（每行一个，如 Engine/） */
 	UPROPERTY(EditAnywhere, config, Category = "本地", meta = (DisplayName = "忽略的路径前缀"))

@@ -33,8 +33,10 @@ using namespace CloudUpdatePrivate;
 
 void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(EFetchJsonResult, const TSharedPtr<FJsonObject>&)> InCallback, bool bAllowLanRetry)
 {
+ const FString OriginalUrl = ResolveRemoteUrl(InUrl);
+ const FString AttemptUrl = bAllowLanRetry ? ApplyLanFallback(OriginalUrl) : OriginalUrl;
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Request = FHttpModule::Get().CreateRequest();
-	Request->SetURL(ResolveRemoteUrl(InUrl));
+	Request->SetURL(AttemptUrl);
 	Request->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnGameThread);
 	Request->SetVerb(TEXT("GET"));
 	Request->SetHeader(TEXT("Accept"), TEXT("application/json"));
@@ -56,7 +58,7 @@ void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(EFetchJ
 	}
 	const TSharedRef<bool> Completed = MakeShared<bool>(false);
 	const TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
-	const auto Complete = [WeakThis, InUrl, InCallback = MoveTemp(InCallback), Completed, bAllowLanRetry]
+	const auto Complete = [WeakThis, OriginalUrl, AttemptUrl, InCallback = MoveTemp(InCallback), Completed, bAllowLanRetry]
 		(EFetchJsonResult Result, const TSharedPtr<FJsonObject>& Json)
 	{
 		if (*Completed) return;
@@ -64,14 +66,23 @@ void FCloudUpdateService::FetchJson(const FString& InUrl, TFunction<void(EFetchJ
 
 		const auto Service = WeakThis.Pin();
 		FString LanUrl;
-		if (Result != EFetchJsonResult::Success && bAllowLanRetry && Service.IsValid() && Service->GetLanFallbackUrl(InUrl, LanUrl))
-		{
-			UE_LOG(LogCloudUpdate, Warning, TEXT("请求失败，改用局域网地址重试：%s -> %s"), *InUrl, *LanUrl);
-			Service->FetchJson(LanUrl, [WeakThis, InUrl, InCallback, Result]
+  if (Result == EFetchJsonResult::ServerUnavailable && bAllowLanRetry && Service.IsValid())
+  {
+   if (AttemptUrl != OriginalUrl) LanUrl = OriginalUrl;
+   else Service->GetLanFallbackUrl(OriginalUrl, LanUrl);
+  }
+  if (!LanUrl.IsEmpty())
+  {
+   UE_LOG(LogCloudUpdate, Warning, TEXT("更新请求连接失败，尝试备用地址：%s"), *LanUrl);
+   Service->FetchJson(LanUrl, [WeakThis, OriginalUrl, LanUrl, InCallback, Result]
 				(EFetchJsonResult LanResult, const TSharedPtr<FJsonObject>& LanJson)
 			{
 				const auto Self = WeakThis.Pin();
-				if (LanResult == EFetchJsonResult::Success && Self.IsValid()) Self->RememberLanFallback(InUrl);
+				if (LanResult == EFetchJsonResult::Success && Self.IsValid())
+    {
+     if (LanUrl != OriginalUrl) Self->RememberLanFallback(OriginalUrl);
+     else Self->InvalidateLanFallbackCache();
+    }
 
 				// An unavailable alternate route must not mask a definitive failure on the primary route.
 				if (InCallback) InCallback(LanResult == EFetchJsonResult::ServerUnavailable ? Result : LanResult, LanJson);
@@ -129,7 +140,7 @@ private:
 }
 
 void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& InTargetPath, int32 InRetriesLeft,
- TFunction<void(bool)> InCallback, TFunction<void(int64, int64)> InProgress, const FString& ExpectedHash, int64 ExpectedSize,
+ TFunction<void(bool)> InCallback, TFunction<void(int64, int64, int64)> InProgress, const FString& ExpectedHash, int64 ExpectedSize,
  bool bAllowLanRetry, bool bSkipInstalledCheck)
 {
  if (bAbortRequested) { if (InCallback) InCallback(false); return; }
@@ -172,7 +183,7 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
       IFileManager::Get().Delete(*TempPath, false, true);
       IFileManager::Get().Delete(*(TempPath + TEXT(".json")), false, true);
       UE_LOG(LogCloudUpdate, Log, TEXT("已存在且校验通过，跳过下载：%s"), *InTargetPath);
-      if (InProgress) InProgress(ExpectedSize, ExpectedSize);
+      if (InProgress) InProgress(ExpectedSize, ExpectedSize, 0);
       if (InCallback) InCallback(true);
       return;
      }
@@ -185,10 +196,12 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
   }
  }
 
+ const FString OriginalUrl = ResolveRemoteUrl(InUrl);
+ const FString AttemptUrl = bAllowLanRetry ? ApplyLanFallback(OriginalUrl) : OriginalUrl;
  // Hash-based identity also survives signed URL renewal. Without a hash, require If-Range validation.
  // 无哈希时身份用 URL 路径（不含主机/端口）：局域网回退换掉主机后，已下载的残片仍能续传。
  const FString Identity = FString::Printf(TEXT("%s\n%lld"),
-  ExpectedHash.IsEmpty() ? *GetUrlPathIdentity(ResolveRemoteUrl(InUrl)) : *ExpectedHash.ToLower(), ExpectedSize);
+  ExpectedHash.IsEmpty() ? *GetUrlPathIdentity(OriginalUrl) : *ExpectedHash.ToLower(), ExpectedSize);
  auto Stream = MakeShared<FCloudDownloadStream, ESPMode::ThreadSafe>(TempPath, Identity, ExpectedSize);
  if (ExpectedHash.IsEmpty() && Stream->Offset > 0 && Stream->Validator.IsEmpty())
  { Stream->Discard(); Stream = MakeShared<FCloudDownloadStream, ESPMode::ThreadSafe>(TempPath, Identity, ExpectedSize); }
@@ -197,7 +210,7 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
  const int64 EffectiveTotal = ExpectedSize >= 0 ? ExpectedSize : Stream->KnownTotal;
  const bool bCached = !ExpectedHash.IsEmpty() && EffectiveTotal >= 0 && Stream->Offset == EffectiveTotal && IFileManager::Get().FileSize(*TempPath) == EffectiveTotal;
  auto Request = FHttpModule::Get().CreateRequest();
- Request->SetURL(ResolveRemoteUrl(InUrl));
+ Request->SetURL(AttemptUrl);
  Request->SetVerb(TEXT("GET"));
  // Headers must be validated on the HTTP thread before a single response byte is appended.
  Request->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
@@ -233,21 +246,25 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
  }
  // 传输级失败后的局域网回退目标（每个 URL 只兜底一次；已经是局域网地址时为空）。
  FString LanFallbackUrl;
- if (bAllowLanRetry) GetLanFallbackUrl(ResolveRemoteUrl(InUrl), LanFallbackUrl);
+ if (bAllowLanRetry)
+ {
+  if (AttemptUrl != OriginalUrl) LanFallbackUrl = OriginalUrl;
+  else GetLanFallbackUrl(OriginalUrl, LanFallbackUrl);
+ }
  Request->OnStatusCodeReceived().BindLambda([Stream](FHttpRequestPtr, int32 Code) { Stream->Status(Code); });
  Request->OnHeaderReceived().BindLambda([Stream](FHttpRequestPtr, const FString& Name, const FString& Value) { Stream->Header(Name, Value); });
  Request->OnProcessRequestComplete().BindLambda([Stream](FHttpRequestPtr, FHttpResponsePtr, bool Connected) { Stream->Finish(Connected); });
  TWeakPtr<FCloudUpdateService> WeakThis = AsShared();
  auto Finish = [WeakThis, InUrl, InTargetPath, TempPath, InRetriesLeft, InCallback, InProgress, ExpectedHash, ExpectedSize,
-  Stream, bAllowLanRetry, bSkipInstalledCheck, LanFallbackUrl](bool bOk, bool bDiscard)
+  Stream, bAllowLanRetry, bSkipInstalledCheck, OriginalUrl, LanFallbackUrl](bool bOk, bool bDiscard)
  {
   const auto Service = WeakThis.Pin();
   if (!Service || Service->bAbortRequested) { if (InCallback) InCallback(false); return; }
-  if (bDiscard) { Stream->Discard(); if (InProgress) InProgress(0, ExpectedSize); }
+  if (bDiscard) { Stream->Discard(); if (InProgress) InProgress(0, ExpectedSize, 0); }
   const int64 Size = IFileManager::Get().FileSize(*TempPath);
   if (bOk)
   {
-   if (InProgress) InProgress(Size, Size);
+   if (InProgress) InProgress(Size, Size, 0);
    // Stage IoStore and mobile pak sidecars until the completed manifest can be
    // committed before mounting. Android's Java transaction owns backup/recovery;
    // downloading only part of an update must never replace the active container.
@@ -275,10 +292,14 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
    UE_LOG(LogCloudUpdate, Warning, TEXT("下载失败，改用局域网地址重试：%s -> %s"), *InUrl, *LanFallbackUrl);
    TWeakPtr<FCloudUpdateService> WeakService = WeakThis;
    Service->DownloadFileTo(LanFallbackUrl, InTargetPath, FMath::Max(InRetriesLeft, 1),
-    [WeakService, InUrl, InCallback](bool bLanOk)
+    [WeakService, OriginalUrl, LanFallbackUrl, InCallback](bool bLanOk)
     {
      const auto Self = WeakService.Pin();
-     if (bLanOk && Self.IsValid()) Self->RememberLanFallback(InUrl);
+     if (bLanOk && Self.IsValid())
+     {
+      if (LanFallbackUrl != OriginalUrl) Self->RememberLanFallback(OriginalUrl);
+      else Self->InvalidateLanFallbackCache();
+     }
      if (InCallback) InCallback(bLanOk);
     }, InProgress, ExpectedHash, ExpectedSize, /*bAllowLanRetry=*/false, /*bSkipInstalledCheck=*/true);
    return;
@@ -295,13 +316,17 @@ void FCloudUpdateService::DownloadFileTo(const FString& InUrl, const FString& In
  // Poll actual stream writes, not platform-specific HTTP progress notifications (which may stall).
  // Holding the request here also keeps its delegates alive until completion has been observed.
  FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-  [Stream, Request, WeakThis, InProgress, ExpectedHash, ExpectedSize, bVerifyHash, bCached, TempPath, Finish = MoveTemp(Finish)](float) mutable
+  [Stream, Request, WeakThis, InProgress, ExpectedHash, ExpectedSize, bVerifyHash, bCached, TempPath, LastResponseBytes = int64{0}, Finish = MoveTemp(Finish)](float) mutable
   {
-   int64 Done, Total; bool Finished, Success;
-   Stream->Snapshot(Done, Total, Finished, Success);
+   int64 Done, Total, ResponseBytes; bool Finished, Success;
+   Stream->Snapshot(Done, Total, Finished, Success, &ResponseBytes);
    const auto Service = WeakThis.Pin();
    if (!Service || Service->bAbortRequested) Request->CancelRequest();
-   else if (InProgress) InProgress(Done, Total);
+   else if (InProgress)
+   {
+    InProgress(Done, Total, ResponseBytes - LastResponseBytes);
+    LastResponseBytes = ResponseBytes;
+   }
    if (!Finished && !bCached) return true;
    const bool bTransportOk = bCached || Success;
    const bool bBadRange = Stream->bInvalidRange;

@@ -179,7 +179,7 @@ FString FCloudUpdateService::LoadLocalVersion() const
             if (!RecordedGame.IsEmpty() && RecordedGame != GetLocalGameVersion())
             {
                 const UCloudUpdateSettings* Settings = UCloudUpdateSettings::Get();
-                return Settings->InitialResourceVersionId.IsEmpty() ? Settings->CurrentVersionId : Settings->InitialResourceVersionId;
+                return Settings ? Settings->InitialResourceVersionId : TEXT("");
             }
 			if (!Json->TryGetStringField(TEXT("resourceVersionId"), Local.VersionId))
     Json->TryGetStringField(TEXT("versionId"), Local.VersionId);
@@ -190,7 +190,7 @@ FString FCloudUpdateService::LoadLocalVersion() const
 		}
 	}
 	const UCloudUpdateSettings* Settings = UCloudUpdateSettings::Get();
-	return Settings ? (Settings->InitialResourceVersionId.IsEmpty() ? Settings->CurrentVersionId : Settings->InitialResourceVersionId) : TEXT("");
+	return Settings ? Settings->InitialResourceVersionId : TEXT("");
 }
 
 void FCloudUpdateService::SaveLocalVersion(const FString& InVersionId)
@@ -223,13 +223,18 @@ void FCloudUpdateService::SaveLocalVersion(const FString& InVersionId)
      if (Value.IsValid() && Value->Type == EJson::Object)
      {
       FString Path; Value->AsObject()->TryGetStringField(TEXT("path"), Path);
-      if (!Path.IsEmpty()) Installed.Add(Path, Value);
+      if (!Path.IsEmpty())
+      {
+       Path = GetResourceRecordFilePath(Path);
+       Value->AsObject()->SetStringField(TEXT("path"), Path);
+       Installed.Add(Path, Value);
+      }
      }
   }
  }
  for (const auto& File : PendingFiles)
  {
-  const FString Path = FPaths::ConvertRelativePathToFull(IsBinaryPatchEntry(File) ? ResolveBaseTargetPath(File) :
+  const FString Path = GetResourceRecordFilePath(IsBinaryPatchEntry(File) ? ResolveBaseTargetPath(File) :
    (File.Kind == ECloudDownloadKind::ExternFile ? GetLocalRoot() / File.TargetRelativePath : GetPakDir() / File.FileName));
   int64 Size = 0; FString Hash;
   if (!CloudUpdatePrivate::ComputeFileHash(Path, Size, Hash)) continue;
@@ -270,9 +275,7 @@ void FCloudUpdateService::Abort()
 
 FString FCloudUpdateService::GetLocalGameVersion() const
 {
- const UCloudUpdateSettings* Settings = UCloudUpdateSettings::Get();
- if (Settings && !Settings->GameVersionOverride.IsEmpty()) return Settings->GameVersionOverride;
- return GetDefault<UGeneralProjectSettings>()->ProjectVersion;
+	return GetDefault<UGeneralProjectSettings>()->ProjectVersion;
 }
 
 FString FCloudUpdateService::GetVersionRecordPath() const
@@ -328,7 +331,7 @@ bool FCloudUpdateService::SavePendingResourceVersion(const FString& Version)
   const FString Path = IsBinaryPatchEntry(File) ? ResolveBaseTargetPath(File) :
    (File.Kind == ECloudDownloadKind::ExternFile ? GetLocalRoot() / File.TargetRelativePath : GetPakDir() / File.FileName);
   TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
-  Entry->SetStringField(TEXT("path"), FPaths::ConvertRelativePathToFull(Path));
+  Entry->SetStringField(TEXT("path"), GetResourceRecordFilePath(Path));
   int64 Size = 0; FString Hash;
   const FString StagedPath = IFileManager::Get().FileExists(*(Path + TEXT(".pending"))) ? Path + TEXT(".pending") : Path;
   if (CloudUpdatePrivate::ComputeFileHash(StagedPath, Size, Hash))

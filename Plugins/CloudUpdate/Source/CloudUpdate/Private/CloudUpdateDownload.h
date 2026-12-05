@@ -17,7 +17,7 @@ public:
  void Status(int32 Code);
  void Header(const FString& Name, const FString& Value);
  void Finish(bool bConnected);
- void Snapshot(int64& Bytes, int64& Total, bool& bFinished, bool& bSuccess);
+ void Snapshot(int64& Bytes, int64& Total, bool& bFinished, bool& bSuccess, int64* OutResponseBytes = nullptr);
  void Discard();
  const int64 Offset;
  FString Validator;
@@ -29,7 +29,7 @@ private:
  FString Path, Identity, ContentRange, Encoding, NewValidator;
  TUniquePtr<FArchive> Writer;
  FCriticalSection Mutex;
- int64 ExpectedSize, BytesWritten = 0, ResponseLength = -1, TotalSize = -1, ResponseEnd = -1;
+ int64 ExpectedSize, BytesWritten = 0, ResponseStart = 0, ResponseLength = -1, TotalSize = -1, ResponseEnd = -1;
  int32 ResponseCode = 0;
  bool bOpened = false, bFinished = false, bSuccess = false;
 };

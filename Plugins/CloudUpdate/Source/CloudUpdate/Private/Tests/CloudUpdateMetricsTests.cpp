@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "CloudUpdateService.h"
 #include "CloudUpdateSettings.h"
+#include "GeneralProjectSettings.h"
 #include "CloudUpdateUtil.h"
 #include "CloudUpdateBinaryMerge.h"
 #include "Misc/AutomationTest.h"
@@ -12,6 +13,7 @@
 #include "Misc/Guid.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "Features/IModularFeatures.h"
 #include "BinariesPatchFeature.h"
 #include "Interfaces/IPluginManager.h"
@@ -24,7 +26,6 @@ struct FCloudUpdateMetricsTestAccess
   const FString Channel = Service.GetPlatform();
   const bool Scoped = Service.GetVersionRecordPath().Contains(TEXT("/CloudUpdate/") + Channel + TEXT("/local_version.json"));
   const FString Initial = UCloudUpdateSettings::Get()->InitialResourceVersionId;
-  const FString Legacy = UCloudUpdateSettings::Get()->CurrentVersionId;
   const FString Game = Service.GetLocalGameVersion();
   Service.LocalVersionRecordPath = Root / TEXT("scoped-version.json");
   Service.SaveLocalVersion(TEXT("platform-specific-42"));
@@ -40,13 +41,14 @@ struct FCloudUpdateMetricsTestAccess
   FFileHelper::SaveStringToFile(Text, *Service.LocalVersionRecordPath);
   const bool Isolated = Service.GetLocalVersion() != TEXT("platform-specific-42") && Service.GetPendingResourceVersion().IsEmpty();
   return Scoped && Saved && Isolated && Game == Service.GetLocalGameVersion()
-   && Initial == UCloudUpdateSettings::Get()->InitialResourceVersionId && Legacy == UCloudUpdateSettings::Get()->CurrentVersionId;
+   && Initial == UCloudUpdateSettings::Get()->InitialResourceVersionId;
  }
  static void DownloadVerified(FCloudUpdateService& Service, const FString& Path, const FString& Hash, int64 Size, TFunction<void(bool)> Callback)
  { Service.DownloadFileTo(Service.GetServerUrl() / TEXT("files/first.bin"), Path, 0, MoveTemp(Callback), nullptr, Hash, Size); }
  static void DownloadResume(FCloudUpdateService& Service, const FString& Url, const FString& Path, int32 Retries,
   const FString& Hash, int64 Size, TFunction<void(bool)> Callback, TFunction<void(int64,int64)> Progress)
- { Service.DownloadFileTo(Url, Path, Retries, MoveTemp(Callback), MoveTemp(Progress), Hash, Size); }
+ { Service.DownloadFileTo(Url, Path, Retries, MoveTemp(Callback),
+   [Progress = MoveTemp(Progress)](int64 Done, int64 Total, int64) { if (Progress) Progress(Done, Total); }, Hash, Size); }
  static bool CheckStagedRepair(FCloudUpdateService& Service, const FString& Root)
  {
   FFileHelper::SaveStringToFile(TEXT("old"), *(Root / TEXT("repair.bin")));
@@ -73,11 +75,17 @@ struct FCloudUpdateMetricsTestAccess
   Service.UpdateTransferProgress(Service.TransferGeneration, 10, 10);
   Service.CompleteTransfer(Service.TransferGeneration, true);
   Service.ActiveTransfer = 1;
-  Service.UpdateTransferProgress(Service.TransferGeneration, 45, 90);
+  Service.TransferRateSampleTime = FPlatformTime::Seconds() - 2.0;
+  Service.UpdateTransferProgress(Service.TransferGeneration, 35, 90);
+  const auto Resumed = Service.GetDownloadProgress();
+  Service.TransferRateSampleTime = FPlatformTime::Seconds() - 2.0;
+  Service.UpdateTransferProgress(Service.TransferGeneration, 45, 90, 10);
   const auto P = Service.GetDownloadProgress();
   const bool bWeighted = P.CompletedFiles == 1 && P.TotalFiles == 2 && P.DownloadedBytes == 55 && P.TotalBytes == 100 && FMath::IsNearlyEqual(P.FilePercent, 50.0f) && FMath::IsNearlyEqual(P.BytePercent, 55.0f);
   Service.UpdateTransferProgress(Service.TransferGeneration - 1, 90, 90);
-  return bWeighted && Service.GetDownloadProgress().DownloadedBytes == 55;
+  const bool bRate = Resumed.DownloadBytesPerSecond == 0.0 && Resumed.EstimatedRemainingSeconds < 0.0 &&
+   FMath::IsNearlyEqual(P.DownloadBytesPerSecond, 5.0, 0.1) && FMath::IsNearlyEqual(P.EstimatedRemainingSeconds, 9.0, 0.2);
+  return bWeighted && bRate && Service.GetDownloadProgress().DownloadedBytes == 55;
  }
  static bool TestUnknownAndZero()
  {
@@ -207,9 +215,9 @@ public:
  explicit FCloudUpdateHTTPTestCommand(FAutomationTestBase* InTest, bool InTyped = false) : Test(InTest), bTyped(InTyped)
  {
   Settings = GetMutableDefault<UCloudUpdateSettings>();
-  OldServer = Settings->ServerUrl; OldGame = Settings->GameVersionOverride; OldRoot = Settings->LocalRootOverride; OldFeature = Settings->BinaryPatchFeatureName; OldMerge = Settings->bEnableBinaryMerge; OldVerify = Settings->bVerifyDownloadHash;
+  OldServer = Settings->ServerUrl; OldGame = GetDefault<UGeneralProjectSettings>()->ProjectVersion; OldRoot = Settings->LocalRootOverride; OldFeature = Settings->BinaryPatchFeatureName; OldMerge = Settings->bEnableBinaryMerge; OldVerify = Settings->bVerifyDownloadHash;
   Settings->bVerifyDownloadHash = true;
-  Settings->GameVersionOverride = TEXT("1.0"); Settings->BinaryPatchFeatureName = TEXT("CloudUpdateTest"); Settings->bEnableBinaryMerge = true;
+  GetMutableDefault<UGeneralProjectSettings>()->ProjectVersion = TEXT("1.0"); Settings->BinaryPatchFeatureName = TEXT("CloudUpdateTest"); Settings->bEnableBinaryMerge = true;
   Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Automation/CloudUpdateHTTP") / FGuid::NewGuid().ToString());
   Settings->LocalRootOverride = Root; IFileManager::Get().MakeDirectory(*Root, true);
   FFileHelper::SaveStringToFile(TEXT("base"), *(Root / TEXT("base.bin")));
@@ -230,7 +238,7 @@ public:
   Service->Abort();
   Settings->bVerifyDownloadHash = OldVerify;
   if (ServerProcess.IsValid()) { FPlatformProcess::TerminateProc(ServerProcess, true); FPlatformProcess::CloseProc(ServerProcess); }
-  Settings->ServerUrl = OldServer; Settings->GameVersionOverride = OldGame; Settings->LocalRootOverride = OldRoot; Settings->BinaryPatchFeatureName = OldFeature; Settings->bEnableBinaryMerge = OldMerge;
+  Settings->ServerUrl = OldServer; GetMutableDefault<UGeneralProjectSettings>()->ProjectVersion = OldGame; Settings->LocalRootOverride = OldRoot; Settings->BinaryPatchFeatureName = OldFeature; Settings->bEnableBinaryMerge = OldMerge;
   IModularFeatures::Get().UnregisterModularFeature(BINARIES_DIFF_PATCH_FEATURE_NAME, &CloudUpdateMockFeature);
   IFileManager::Get().DeleteDirectory(*Root, false, true);
  }
