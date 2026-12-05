@@ -108,13 +108,36 @@ HttpResult HttpClient::get(const std::string& url, int timeoutSec) {
     return result;
 }
 
+namespace {
+
+int64_t existingFileSize(const std::string& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return 0;
+    LARGE_INTEGER li;
+    li.HighPart = static_cast<LONG>(fad.nFileSizeHigh);
+    li.LowPart = fad.nFileSizeLow;
+    return li.QuadPart > 0 ? li.QuadPart : 0;
+}
+
+int64_t parseContentRangeTotal(const std::wstring& header) {
+    auto slash = header.rfind(L'/');
+    if (slash == std::wstring::npos) return -1;
+    std::wstring tail = header.substr(slash + 1);
+    if (tail.empty() || tail == L"*") return -1;
+    return _wtoi64(tail.c_str());
+}
+
+}  // namespace
+
 bool HttpClient::download(const std::string& url,
                           const std::string& destPath,
                           long speedLimitKBps,
                           int timeoutSec,
                           const std::function<void(int64_t, int64_t)>& progress,
                           const std::atomic<bool>& cancel,
-                          std::string& outError) {
+                          std::string& outError,
+                          const std::atomic<bool>* pause) {
     HttpSession session;
     if (!session.valid()) { outError = "WinHttpOpen failed"; return false; }
     std::wstring host, path;
@@ -122,71 +145,131 @@ bool HttpClient::download(const std::string& url,
     bool https = false;
     if (!parseUrl(url, host, path, port, https)) { outError = "bad url"; return false; }
 
-    HINTERNET conn = WinHttpConnect(session.session, host.c_str(), port, 0);
-    if (!conn) { outError = "WinHttpConnect failed"; return false; }
-    HINTERNET req = WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
-                                       WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                       https ? WINHTTP_FLAG_SECURE : 0);
-    if (!req) { WinHttpCloseHandle(conn); outError = "WinHttpOpenRequest failed"; return false; }
-    WinHttpSetTimeouts(req, timeoutSec * 1000, timeoutSec * 1000, timeoutSec * 1000, timeoutSec * 1000);
+    bool allowResume = true;
+    int rangeRetries = 0;
 
-    bool ok = false;
-    if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(req, nullptr)) {
-        DWORD status = 0, size = sizeof(status);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-        if (status < 200 || status >= 300) {
-            outError = "HTTP " + std::to_string(status);
-        } else {
-            int64_t contentLength = -1;
-            wchar_t lenBuf[64] = {0};
-            DWORD lenSize = sizeof(lenBuf);
-            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSize,
-                                    WINHTTP_NO_HEADER_INDEX)) {
-                contentLength = _wtoi64(lenBuf);
-            }
-            std::ofstream file(destPath, std::ios::binary | std::ios::trunc);
-            if (!file) {
-                outError = "cannot open " + destPath;
-            } else {
-                const double rateBytes = speedLimitKBps > 0 ? speedLimitKBps * 1024.0 : 0.0;
-                char buf[65536];
-                int64_t total = 0;
-                DWORD avail = 0;
-                ok = true;
-                while (ok && !cancel.load()) {
-                    auto chunkStart = std::chrono::steady_clock::now();
-                    if (!WinHttpQueryDataAvailable(req, &avail)) { ok = false; break; }
-                    if (!avail) {
-                        if (!WinHttpReceiveResponse(req, nullptr)) break;
-                        continue;
-                    }
-                    DWORD read = 0;
-                    if (!WinHttpReadData(req, buf, std::min<DWORD>(avail, sizeof(buf)), &read) || read == 0) break;
-                    file.write(buf, read);
-                    total += read;
-                    if (progress) progress(total, contentLength);
-                    if (rateBytes > 0) {
-                        auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - chunkStart).count();
-                        double want = static_cast<double>(read) / rateBytes;
-                        if (want > took) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>((want - took) * 1000)));
-                        }
-                    }
-                    if (cancel.load()) { ok = false; outError = "cancelled"; }
-                }
-                file.close();
-                if (cancel.load() && outError.empty()) outError = "cancelled";
-            }
+    while (true) {
+        while (pause && pause->load() && !cancel.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
         }
-    } else {
-        outError = "WinHttp request failed";
+        if (cancel.load()) { outError = "cancelled"; return false; }
+
+        int64_t resumeOffset = allowResume ? existingFileSize(destPath) : 0;
+
+        HINTERNET conn = WinHttpConnect(session.session, host.c_str(), port, 0);
+        if (!conn) { outError = "WinHttpConnect failed"; return false; }
+        HINTERNET req = WinHttpOpenRequest(conn, L"GET", path.c_str(), nullptr,
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           https ? WINHTTP_FLAG_SECURE : 0);
+        if (!req) { WinHttpCloseHandle(conn); outError = "WinHttpOpenRequest failed"; return false; }
+        WinHttpSetTimeouts(req, timeoutSec * 1000, timeoutSec * 1000, timeoutSec * 1000, timeoutSec * 1000);
+
+        std::wstring extraHeaders;
+        if (resumeOffset > 0) {
+            extraHeaders = L"Range: bytes=" + std::to_wstring(resumeOffset) + L"-\r\n";
+        }
+        const LPCWSTR hdrPtr = extraHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : extraHeaders.c_str();
+        const DWORD hdrLen = extraHeaders.empty() ? 0 : static_cast<DWORD>(extraHeaders.size());
+
+        bool ok = false;
+        bool pausedMidway = false;
+        bool retryFromZero = false;
+
+        if (WinHttpSendRequest(req, hdrPtr, hdrLen, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(req, nullptr)) {
+            DWORD status = 0, size = sizeof(status);
+            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+            if (status == 416 && resumeOffset > 0 && rangeRetries < 1) {
+                // 可能是已下载完毕或远端文件大小变化：清零重下一次
+                DeleteFileA(destPath.c_str());
+                allowResume = false;
+                ++rangeRetries;
+                retryFromZero = true;
+            } else if (status < 200 || status >= 300) {
+                outError = "HTTP " + std::to_string(status);
+            } else {
+                int64_t contentLength = -1;
+                wchar_t lenBuf[64] = {0};
+                DWORD lenSize = sizeof(lenBuf);
+                if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
+                                        WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSize,
+                                        WINHTTP_NO_HEADER_INDEX)) {
+                    contentLength = _wtoi64(lenBuf);
+                }
+
+                bool appendMode = (status == 206 && resumeOffset > 0);
+                int64_t totalExpected = contentLength;
+                if (appendMode) {
+                    wchar_t crBuf[128] = {0};
+                    DWORD crSize = sizeof(crBuf);
+                    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_RANGE,
+                                            WINHTTP_HEADER_NAME_BY_INDEX, crBuf, &crSize,
+                                            WINHTTP_NO_HEADER_INDEX)) {
+                        int64_t parsedTotal = parseContentRangeTotal(crBuf);
+                        if (parsedTotal > 0) totalExpected = parsedTotal;
+                    }
+                    if (totalExpected <= 0 && contentLength >= 0) {
+                        totalExpected = resumeOffset + contentLength;
+                    }
+                } else {
+                    resumeOffset = 0;
+                }
+
+                std::ios::openmode mode = std::ios::binary | (appendMode ? std::ios::app : std::ios::trunc);
+                std::ofstream file(destPath, mode);
+                if (!file) {
+                    outError = "cannot open " + destPath;
+                } else {
+                    const double rateBytes = speedLimitKBps > 0 ? speedLimitKBps * 1024.0 : 0.0;
+                    char buf[65536];
+                    int64_t total = resumeOffset;
+                    if (total > 0 && progress) progress(total, totalExpected);
+                    DWORD avail = 0;
+                    ok = true;
+                    while (ok && !cancel.load()) {
+                        if (pause && pause->load()) {
+                            pausedMidway = true;
+                            break;
+                        }
+                        auto chunkStart = std::chrono::steady_clock::now();
+                        if (!WinHttpQueryDataAvailable(req, &avail)) { ok = false; break; }
+                        if (!avail) {
+                            if (!WinHttpReceiveResponse(req, nullptr)) break;
+                            continue;
+                        }
+                        DWORD read = 0;
+                        if (!WinHttpReadData(req, buf, std::min<DWORD>(avail, sizeof(buf)), &read) || read == 0) break;
+                        file.write(buf, read);
+                        total += read;
+                        if (progress) progress(total, totalExpected);
+                        if (rateBytes > 0) {
+                            auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - chunkStart).count();
+                            double want = static_cast<double>(read) / rateBytes;
+                            if (want > took) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>((want - took) * 1000)));
+                            }
+                        }
+                        if (cancel.load()) { ok = false; outError = "cancelled"; }
+                    }
+                    file.flush();
+                    file.close();
+                    if (cancel.load() && outError.empty()) outError = "cancelled";
+                }
+            }
+        } else {
+            outError = "WinHttp request failed";
+        }
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+
+        if (retryFromZero) continue;
+        if (pausedMidway) {
+            allowResume = true;
+            continue;
+        }
+        return ok;
     }
-    WinHttpCloseHandle(req);
-    WinHttpCloseHandle(conn);
-    return ok;
 }
 
 std::string fileMD5(const std::string& path, std::string* err) {

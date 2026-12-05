@@ -595,6 +595,10 @@ void App::onUiEvent(UiEvent* ev) {
             }
             break;
         }
+        case 11:  // 暂停状态
+            root.obj["type"] = Json::string("paused");
+            root.obj["paused"] = Json::boolean(ev->flag);
+            break;
         default:
             break;
     }
@@ -658,8 +662,27 @@ void App::handleMessage(const std::string& text) {
         }
     } else if (type == "close_game") {
         stopGame();
+    } else if (type == "pause") {
+        bool busy = false;
+        { std::lock_guard<std::mutex> lock(ui_.m); busy = ui_.busy; if (busy) ui_.paused = true; }
+        if (busy) {
+            pause_.store(true);
+            pushUiEvent(11, "", 0, true);
+            pushUiEvent(0, "下载已暂停");
+        }
+    } else if (type == "resume") {
+        bool busy = false;
+        { std::lock_guard<std::mutex> lock(ui_.m); busy = ui_.busy; ui_.paused = false; }
+        pause_.store(false);
+        if (busy) {
+            pushUiEvent(11, "", 0, false);
+            pushUiEvent(0, "正在继续下载…");
+        }
     } else if (type == "cancel") {
+        { std::lock_guard<std::mutex> lock(ui_.m); ui_.paused = false; }
+        pause_.store(false);
         cancel_.store(true);
+        pushUiEvent(11, "", 0, false);
     } else if (type == "browse") {
         browseGamePath();
     } else if (type == "settings_save") {
@@ -723,6 +746,7 @@ std::string App::buildInitJson() {
         root.obj["progress"] = Json::number(ui_.progress);
         root.obj["showProgress"] = Json::boolean(ui_.showProgress);
         root.obj["busy"] = Json::boolean(ui_.busy);
+        root.obj["paused"] = Json::boolean(ui_.paused);
         root.obj["mode"] = Json::number(opMode_.load());
         root.obj["total"] = Json::number(ui_.total);
         root.obj["download"] = Json::boolean(ui_.download);
@@ -778,15 +802,18 @@ void App::reportProgress(const std::string& status, int64_t done, int64_t total,
 void App::applyOperationResult(bool ok, const std::string& message) {
     checked_ = true;
     opMode_ = 0;
+    pause_.store(false);
     {
         std::lock_guard<std::mutex> lock(ui_.m);
         ui_.busy = false;
+        ui_.paused = false;
         ui_.progress = 0;
         ui_.showProgress = false;
         ui_.currentFile.clear();
         ui_.lastResult = message;
         ui_.lastResultOk = ok;
     }
+    pushUiEvent(11, "", 0, false);
     pushUiEvent(4, "", 0, false);
     pushUiEvent(1, "", 0, false);
     pushUiEvent(3, message, 0, ok);
@@ -861,6 +888,7 @@ void App::startApplyAll() {
     pushUiEvent(0, "准备更新…");
     spawn([this, pending] {
         cancel_.store(false);
+        pause_.store(false);
         for (const VersionInfo& info : pending) {
             if (cancel_.load()) {
                 applyOperationResult(false, "操作已取消");
@@ -868,9 +896,10 @@ void App::startApplyAll() {
             }
             std::string err;
             auto progress = [this](const std::string& status, int64_t done, int64_t total, const std::string& file) {
-                reportProgress(status, done, total, file, true);
+                const bool isDownload = status.rfind("校验", 0) != 0 && status.rfind("本地文件均已一致", 0) != 0;
+                reportProgress(status, done, total, file, isDownload);
             };
-            bool ok = updater_->applyVersion(info.versionId, progress, cancel_, err, &info);
+            bool ok = updater_->applyVersion(info.versionId, progress, cancel_, err, &info, &pause_);
             if (!ok) {
                 if (cancel_.load()) {
                     applyOperationResult(false, "操作已取消");
@@ -902,11 +931,13 @@ void App::startRepair() {
     pushUiEvent(0, "正在完整性检查与修复…");
     spawn([this] {
         cancel_.store(false);
+        pause_.store(false);
         std::string err;
         auto progress = [this](const std::string& status, int64_t done, int64_t total, const std::string& file) {
-            reportProgress(status, done, total, file);
+            const bool isDownload = status.rfind("检查", 0) != 0;
+            reportProgress(status, done, total, file, isDownload);
         };
-        bool ok = updater_->repair(progress, cancel_, err);
+        bool ok = updater_->repair(progress, cancel_, err, &pause_);
         if (ok) {
             applyOperationResult(true, "修复完成");
         } else {
@@ -1102,13 +1133,16 @@ bool App::runSelfUpdateCheck(bool silent) {
 
 void App::endBusySilent() {
     opMode_ = 0;
+    pause_.store(false);
     {
         std::lock_guard<std::mutex> lock(ui_.m);
         ui_.busy = false;
+        ui_.paused = false;
         ui_.progress = 0;
         ui_.showProgress = false;
         ui_.currentFile.clear();
     }
+    pushUiEvent(11, "", 0, false);
     pushUiEvent(4, "", 0, false);
     pushUiEvent(1, "", 0, false);
 }

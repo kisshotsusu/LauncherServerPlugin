@@ -388,6 +388,21 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
   font-size: .72em;
   font-weight: 750;
 }
+.pauseBtn {
+  align-self: center;
+  padding: .55em .75em;
+  border: 1px solid rgba(138, 198, 224, .6);
+  border-radius: 999px;
+  background: #203949;
+  font-size: clamp(10px, calc(15 * var(--u)), 16px);
+  white-space: nowrap;
+}
+.pauseBtn:hover:not(:disabled) { background: #2c5066; }
+.pauseBtn.resuming {
+  border-color: rgba(154, 228, 192, .7);
+  background: #1f4c3f;
+}
+.pauseBtn.resuming:hover:not(:disabled) { background: #286352; }
 .cancelBtn {
   align-self: center;
   padding: .55em .75em;
@@ -664,6 +679,7 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
   :root { --gutter: calc(var(--rail) + 16px); --panel-width: min(48vw, 320px); }
   .actionCluster { right: 11px; }
   .launchBtn { width: 143px; }
+  .pauseBtn { position: absolute; right: 64px; bottom: calc(100% + 8px); }
   .cancelBtn { position: absolute; right: 0; bottom: calc(100% + 8px); }
 }
 

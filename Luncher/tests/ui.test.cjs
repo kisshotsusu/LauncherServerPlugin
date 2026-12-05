@@ -45,6 +45,16 @@ assert.equal(get('updateList').children[0].textContent,'资源基础包 <script>
 context.renderBusy(true,2);
 assert.equal(get('btnRefresh').disabled,true);
 assert.equal(get('btnSettingsSave').disabled,true);
+assert.equal(get('btnPause').classList.contains('hidden'),false);
+assert.equal(get('btnPause').textContent,'暂停');
+get('btnPause').events.click();
+assert.equal(messages.at(-1).type,'pause');
+context.handleHost({type:'paused',paused:true});
+assert.equal(get('btnPause').textContent,'继续');
+get('btnPause').events.click();
+assert.equal(messages.at(-1).type,'resume');
+context.handleHost({type:'paused',paused:false});
+assert.equal(get('btnPause').textContent,'暂停');
 context.renderProgress(true,0.2,'game.pak',10240,true,2);
 now+=1000;context.renderProgress(true,0.4,'game.pak',10240,true,2);
 assert.match(get('transferInfo').textContent,/4.0 KB \/ 10.0 KB.*预计剩余/);

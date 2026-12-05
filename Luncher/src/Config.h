@@ -2,7 +2,7 @@
 
 #include <string>
 
-#define CLOUD_LAUNCHER_VERSION "0.0.004"
+#define CLOUD_LAUNCHER_VERSION "0.0.005"
 
 struct LauncherConfig {
     std::string serverUrl = "https://serversetting.susudesu.top/BNS";

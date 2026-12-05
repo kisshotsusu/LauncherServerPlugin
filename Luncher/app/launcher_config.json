@@ -3,7 +3,7 @@
   "autoCheckOnStart": true,
   "gamePath": "",
   "frameFps": 12,
-  "launcherVersion": "0.0.004",
+  "launcherVersion": "0.0.005",
   "frameDir": "Background",
   "speedLimitKBps": 0,
   "autoRepairOnStart": false,

@@ -30,6 +30,7 @@ const ui = {
   gamePath: '—',
   launcherVersion: 'v1.0.0',
   busy: false,
+  paused: false,
   progressShow: false,
   progress: 0,
   progressTotal: 0,
@@ -144,9 +145,24 @@ function renderStatus(text) {
   $('operationStatus').classList.remove('error');
 }
 
+function renderPaused(paused) {
+  ui.paused = !!paused && ui.busy;
+  if (ui.paused) {
+    dlSpeed = 0; dlLastBytes = 0; dlLastTime = 0; lastDlRender = 0;
+  }
+  const btnPause = $('btnPause');
+  const canPause = ui.busy && (ui.opMode === 2 || ui.opMode === 3);
+  btnPause.classList.toggle('hidden', !canPause);
+  btnPause.classList.toggle('resuming', ui.paused);
+  btnPause.disabled = !canPause;
+  btnPause.textContent = ui.paused ? '继续' : '暂停';
+  updateLaunchButton();
+}
+
 function renderBusy(busy, mode) {
   ui.busy = !!busy;
   ui.opMode = Number(mode) || 0;
+  if (!ui.busy) ui.paused = false;
   $('btnLaunch').disabled = ui.busy;
   document.querySelectorAll('.menuItem, #btnRepairMenu, #btnRefresh, #btnGameFolder, #btnQuickRepair, #btnBrowse, #btnSettingsSave').forEach((b) => {
     b.disabled = ui.busy;
@@ -155,7 +171,7 @@ function renderBusy(busy, mode) {
   $('btnCancel').disabled = false;
   $('btnCancel').textContent = '取消';
   $('btnCancel').classList.toggle('hidden', !ui.busy);
-  updateLaunchButton();
+  renderPaused(ui.paused);
 }
 
 let dlSpeed = 0, dlLastBytes = 0, dlLastTime = 0, lastDlRender = 0;
@@ -314,6 +330,7 @@ function applyInit(d) {
   setupFrames(d.frames, d.frameFps);
   renderStatus(d.status || '就绪');
   renderBusy(d.busy, d.mode);
+  renderPaused(d.paused);
   renderProgress(d.showProgress, d.progress, d.currentFile, d.total, d.download, d.mode);
   renderPending(d.pending, d.pendingText);
   if (d.lastResult && !d.busy) renderResult(d.lastResultOk !== false, d.lastResult);
@@ -348,6 +365,9 @@ function handleHost(d) {
       break;
     case 'busy':
       renderBusy(d.busy, d.mode);
+      break;
+    case 'paused':
+      renderPaused(d.paused);
       break;
     case 'progress':
       renderProgress(d.show, d.progress, d.file, d.total, d.download, d.mode);
@@ -487,16 +507,16 @@ function updateLaunchButton() {
   badge.classList.add('hidden');
 
   if (ui.busy) {
-    const action = opLabels[ui.opMode] || '处理中';
-    label.textContent = action + (ui.progressShow ? '' : '…');
+    const action = ui.paused ? '已暂停' : (opLabels[ui.opMode] || '处理中');
+    label.textContent = action + (ui.progressShow || ui.paused ? '' : '…');
     if (ui.progressShow) {
       btn.classList.add('progressMode');
       const percent = Math.round(ui.progress * 100);
-      const speed = ui.downloading ? fmtSpeed(dlSpeed) : '';
-      const eta = ui.remaining > 0 ? fmtClock(ui.remaining) : '';
+      const speed = (!ui.paused && ui.downloading) ? fmtSpeed(dlSpeed) : '';
+      const eta = (!ui.paused && ui.remaining > 0) ? fmtClock(ui.remaining) : '';
       $('launchPercentValue').textContent = String(percent);
       btn.style.setProperty('--dl-pct', percent + '%');
-      meta.textContent = [eta, speed].filter(Boolean).join(' · ');
+      meta.textContent = ui.paused ? '点击继续恢复下载' : [eta, speed].filter(Boolean).join(' · ');
       btn.setAttribute('aria-label', [action + ' ' + percent + '%', eta && '预计剩余 ' + eta, speed].filter(Boolean).join('，'));
     } else {
       btn.setAttribute('aria-label', label.textContent);
@@ -528,6 +548,10 @@ $('btnLaunch').addEventListener('click', () => {
   else if (!ui.gameInstalled) post('download_game');
   else if (ui.pending.length > 0) post('apply');
   else post('launch');
+});
+$('btnPause').addEventListener('click', () => {
+  if (!ui.busy) return;
+  post(ui.paused ? 'resume' : 'pause');
 });
 $('btnCancel').addEventListener('click', () => {
   if (!ui.busy) return;
@@ -623,6 +647,7 @@ if (DEMO) {
     installed: false,
     status: '已是最新版本',
     busy: false,
+  paused: false,
     showProgress: true,
     progress: 0.42,
     currentFile: 'CodeBuild\\Content\\Paks\\demo.pak',

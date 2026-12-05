@@ -26,6 +26,7 @@ struct UiState {
     double total = 0;
     bool download = false;
     bool busy = false;
+    bool paused = false;
     std::string pendingText;
     std::string announcementJson;
     std::string announcementServerUrl;
@@ -36,7 +37,7 @@ struct UiState {
 
 // 跨线程投递到 UI 线程的事件
 struct UiEvent {
-    int kind = 0;            // 0=状态 1=进度 2=待更新 3=结果 4=忙碌 5=目录选择 6=刷新init 7=游戏运行状态 8=重载页面 9=首页标题 10=项目公告
+    int kind = 0;            // 0=状态 1=进度 2=待更新 3=结果 4=忙碌 5=目录选择 6=刷新init 7=游戏运行状态 8=重载页面 9=首页标题 10=项目公告 11=暂停状态
     std::string text;
     double progress = 0;
     double total = 0;        // 总字节数（用于按钮上的速度/进度显示）
@@ -91,6 +92,7 @@ private:
     std::unique_ptr<UpdateManager> updater_;
     UiState ui_;
     std::atomic<bool> cancel_{false};
+    std::atomic<bool> pause_{false};
     std::atomic<int> opMode_{0};
     std::atomic<bool> gameRunning_{false};
     HANDLE gameProcess_ = nullptr;

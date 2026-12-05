@@ -10,9 +10,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace {
 
@@ -72,6 +74,24 @@ void cleanupStalePatchPaks(const std::string& paksDir, const std::set<std::strin
 }
 
 }  // namespace
+
+// 检查文件大小（不存在或为目录时返回 -1）
+static int64_t fileSizeBytes(const std::string& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fad)) return -1;
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return -1;
+    LARGE_INTEGER li;
+    li.HighPart = static_cast<LONG>(fad.nFileSizeHigh);
+    li.LowPart = fad.nFileSizeLow;
+    return li.QuadPart;
+}
+
+static bool waitIfPaused(const std::atomic<bool>* pause, const std::atomic<bool>& cancel) {
+    while (pause && pause->load() && !cancel.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    }
+    return !cancel.load();
+}
 
 // 检查文件是否被其他进程锁定（尝试以独占方式打开）
 static bool isFileLocked(const std::string& path) {
@@ -469,50 +489,73 @@ std::string UpdateManager::rollbackIfRevoked(const Json& root) {
     return note;
 }
 
-bool UpdateManager::downloadFile(const UpdateFileItem& item, const ProgressFn& progress,
-                                 const std::atomic<bool>& cancel, std::string& err) {
-    std::string target;
+std::string UpdateManager::targetPathFor(const UpdateFileItem& item) const {
     if (item.kind == "ContentPak" || item.kind == "IoStore") {
-        target = joinPath(gameRoot_, "CodeBuild\\Content\\Paks\\" + item.fileName);
-    } else {
-        target = joinPath(gameRoot_, item.targetRelativePath);
+        return joinPath(gameRoot_, "CodeBuild\\Content\\Paks\\" + item.fileName);
     }
+    return joinPath(gameRoot_, item.targetRelativePath);
+}
+
+bool UpdateManager::downloadFile(const UpdateFileItem& item, const ProgressFn& progress,
+                                 const std::atomic<bool>& cancel, std::string& err,
+                                 const std::atomic<bool>* pause) {
+    std::string target = targetPathFor(item);
     std::string dir = target;
     auto pos = dir.find_last_of("\\/");
     if (pos != std::string::npos) dir = dir.substr(0, pos);
     createDirectories(dir);
 
     const std::string tmp = target + ".download";
-    // 服务端返回的 url 可能是相对路径，需要拼接服务器地址
-    std::string downloadUrl = item.url;
-    if (downloadUrl.rfind("http", 0) != 0) {
-        if (!downloadUrl.empty() && downloadUrl.front() == '/') {
-            const size_t slash = cfg_.serverUrl.find('/', cfg_.serverUrl.find("://") + 3);
-            downloadUrl = cfg_.serverUrl.substr(0, slash) + downloadUrl;
-        } else downloadUrl = httpUrlJoin(cfg_.serverUrl, downloadUrl);
-    }
-    bool ok = http_.download(downloadUrl, tmp, cfg_.speedLimitKBps, 120,
-                             [&](int64_t done, int64_t total) {
-                                 if (progress) progress("下载中", done, total, item.fileName);
-                             },
-                             cancel, err);
-    if (!ok) return false;
-
-    // 下载后校验哈希（重试一次）
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!item.hash.empty()) {
-            std::string md5err;
-            std::string md5 = fileMD5(tmp, &md5err);
-            if (!md5.empty() && _stricmp(md5.c_str(), item.hash.c_str()) != 0) {
-                err = "哈希校验失败: " + item.fileName;
-                if (attempt == 0) {
-                    if (!http_.download(downloadUrl, tmp, cfg_.speedLimitKBps, 120, nullptr, cancel, err)) return false;
-                    continue;
-                }
-                return false;
+    // 若残留的 .download 临时文件大小与哈希已完全匹配，直接复用无需重下
+    bool alreadyDownloaded = false;
+    if (!item.hash.empty()) {
+        int64_t tmpSize = fileSizeBytes(tmp);
+        if (tmpSize >= 0 && (item.size <= 0 || tmpSize == item.size)) {
+            std::string md5 = fileMD5(tmp, nullptr);
+            if (!md5.empty() && _stricmp(md5.c_str(), item.hash.c_str()) == 0) {
+                alreadyDownloaded = true;
+                if (progress) progress("下载中", item.size > 0 ? item.size : tmpSize, item.size > 0 ? item.size : tmpSize, item.fileName);
             }
         }
-        break;
+    }
+
+    if (!alreadyDownloaded) {
+        // 服务端返回的 url 可能是相对路径，需要拼接服务器地址
+        std::string downloadUrl = item.url;
+        if (downloadUrl.rfind("http", 0) != 0) {
+            if (!downloadUrl.empty() && downloadUrl.front() == '/') {
+                const size_t slash = cfg_.serverUrl.find('/', cfg_.serverUrl.find("://") + 3);
+                downloadUrl = cfg_.serverUrl.substr(0, slash) + downloadUrl;
+            } else downloadUrl = httpUrlJoin(cfg_.serverUrl, downloadUrl);
+        }
+        bool ok = http_.download(downloadUrl, tmp, cfg_.speedLimitKBps, 120,
+                                 [&](int64_t done, int64_t total) {
+                                     if (progress) progress("下载中", done, total, item.fileName);
+                                 },
+                                 cancel, err, pause);
+        if (!ok) return false;
+
+        // 下载后校验哈希（失败时删除坏文件并从头重试一次）
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (!item.hash.empty()) {
+                std::string md5err;
+                std::string md5 = fileMD5(tmp, &md5err);
+                if (!md5.empty() && _stricmp(md5.c_str(), item.hash.c_str()) != 0) {
+                    err = "哈希校验失败: " + item.fileName;
+                    DeleteFileA(tmp.c_str());
+                    if (attempt == 0) {
+                        if (!http_.download(downloadUrl, tmp, cfg_.speedLimitKBps, 120,
+                                            [&](int64_t done, int64_t total) {
+                                                if (progress) progress("重新下载中", done, total, item.fileName);
+                                            },
+                                            cancel, err, pause)) return false;
+                        continue;
+                    }
+                    return false;
+                }
+            }
+            break;
+        }
     }
 
     DeleteFileA(target.c_str());
@@ -524,7 +567,8 @@ bool UpdateManager::downloadFile(const UpdateFileItem& item, const ProgressFn& p
 }
 
 bool UpdateManager::applyVersion(const std::string& versionId, const ProgressFn& progress,
-                                 const std::atomic<bool>& cancel, std::string& err, const VersionInfo* selected) {
+                                 const std::atomic<bool>& cancel, std::string& err,
+                                 const VersionInfo* selected, const std::atomic<bool>* pause) {
     std::string descriptorUrl = versionUrl(versionId);
     if (selected && !selected->url.empty()) {
         descriptorUrl = selected->url;
@@ -587,23 +631,62 @@ bool UpdateManager::applyVersion(const std::string& versionId, const ProgressFn&
         if (!low.empty()) keepNames.insert(low);
     }
 
-    int64_t totalBytes = 0;
-    for (const UpdateFileItem& item : items) totalBytes += item.size;
-    int64_t doneBytes = 0;
-    int64_t doneCount = 0, totalCount = static_cast<int64_t>(items.size());
+    // 下载前先比对本地文件大小与哈希：已一致的文件直接跳过，避免重复全量下载
+    std::vector<UpdateFileItem> toDownload;
+    toDownload.reserve(items.size());
+    int64_t checkedCount = 0;
+    int64_t skippedCount = 0;
+    const int64_t allCount = static_cast<int64_t>(items.size());
     for (const UpdateFileItem& item : items) {
-        if (cancel.load()) { err = "已取消"; return false; }
-        if (progress) progress("下载更新 " + std::to_string(doneCount + 1) + "/" + std::to_string(totalCount),
-                               doneBytes, totalBytes, item.fileName);
-        // 把单文件进度换算为整个版本的字节进度
-        auto fileProgress = [&](const std::string& status, int64_t done, int64_t, const std::string& file) {
-            if (progress) progress(status, doneBytes + done, totalBytes, file);
-        };
-        if (!downloadFile(item, fileProgress, cancel, err)) return false;
-        doneBytes += item.size;
-        ++doneCount;
-        if (progress) progress("完成 " + std::to_string(doneCount) + "/" + std::to_string(totalCount),
-                               doneBytes, totalBytes, item.fileName);
+        if (!waitIfPaused(pause, cancel)) { err = "已取消"; return false; }
+        bool matched = false;
+        if (!item.hash.empty()) {
+            const std::string target = targetPathFor(item);
+            const int64_t localSize = fileSizeBytes(target);
+            if (localSize >= 0 && (item.size <= 0 || localSize == item.size)) {
+                if (progress) {
+                    progress("校验本地文件 " + std::to_string(checkedCount + 1) + "/" + std::to_string(allCount),
+                             checkedCount, allCount, item.fileName);
+                }
+                std::string md5 = fileMD5(target, nullptr);
+                if (!md5.empty() && _stricmp(md5.c_str(), item.hash.c_str()) == 0) {
+                    matched = true;
+                    DeleteFileA((target + ".download").c_str());
+                }
+            }
+        }
+        if (matched) {
+            ++skippedCount;
+        } else {
+            toDownload.push_back(item);
+        }
+        ++checkedCount;
+    }
+
+    if (toDownload.empty()) {
+        if (progress) {
+            progress("本地文件均已一致（跳过 " + std::to_string(skippedCount) + " 个文件）", 1, 1, "");
+        }
+    } else {
+        int64_t totalBytes = 0;
+        for (const UpdateFileItem& item : toDownload) totalBytes += item.size;
+        int64_t doneBytes = 0;
+        int64_t doneCount = 0, totalCount = static_cast<int64_t>(toDownload.size());
+        for (const UpdateFileItem& item : toDownload) {
+            if (!waitIfPaused(pause, cancel)) { err = "已取消"; return false; }
+            std::string stepLabel = "下载更新 " + std::to_string(doneCount + 1) + "/" + std::to_string(totalCount);
+            if (skippedCount > 0) stepLabel += "（已跳过 " + std::to_string(skippedCount) + " 个一致文件）";
+            if (progress) progress(stepLabel, doneBytes, totalBytes, item.fileName);
+            // 把单文件进度换算为整个版本的字节进度
+            auto fileProgress = [&](const std::string& status, int64_t done, int64_t, const std::string& file) {
+                if (progress) progress(status, doneBytes + done, totalBytes, file);
+            };
+            if (!downloadFile(item, fileProgress, cancel, err, pause)) return false;
+            doneBytes += item.size;
+            ++doneCount;
+            if (progress) progress("完成 " + std::to_string(doneCount) + "/" + std::to_string(totalCount),
+                                   doneBytes, totalBytes, item.fileName);
+        }
     }
 
     // 完整包更新：清理旧版本遗留的补丁包（如 1.3_Windows_001_P.pak）
@@ -621,11 +704,12 @@ bool UpdateManager::applyVersion(const std::string& versionId, const ProgressFn&
         if (localGameVersion_.empty()) localGameVersion_ = versionId;
     }
     setLocalVersion(resource);
-    if (restartRequired && progress) progress("更新完成（需要重启游戏生效）", totalCount, totalCount, "");
+    if (restartRequired && progress) progress("更新完成（需要重启游戏生效）", 1, 1, "");
     return true;
 }
 
-bool UpdateManager::repair(const ProgressFn& progress, const std::atomic<bool>& cancel, std::string& err) {
+bool UpdateManager::repair(const ProgressFn& progress, const std::atomic<bool>& cancel, std::string& err,
+                           const std::atomic<bool>* pause) {
     HttpResult resp = http_.get(manifestUrl());
     if (!resp.ok()) {
         err = "获取完整性清单失败: " + (resp.error.empty() ? std::to_string(resp.status) : resp.error);
@@ -668,7 +752,7 @@ bool UpdateManager::repair(const ProgressFn& progress, const std::atomic<bool>& 
     std::vector<CheckItem> broken;
     int64_t checked = 0;
     for (const CheckItem& item : files) {
-        if (cancel.load()) { err = "已取消"; return false; }
+        if (!waitIfPaused(pause, cancel)) { err = "已取消"; return false; }
         if (progress) progress("检查 " + std::to_string(checked + 1) + "/" + std::to_string(files.size()),
                                checked, static_cast<int64_t>(files.size()), item.path);
         std::string localPath = joinPath(gameRoot_, item.path);
@@ -692,7 +776,7 @@ bool UpdateManager::repair(const ProgressFn& progress, const std::atomic<bool>& 
     int64_t brokenDone = 0;
     int64_t done = 0;
     for (const CheckItem& item : broken) {
-        if (cancel.load()) { err = "已取消"; return false; }
+        if (!waitIfPaused(pause, cancel)) { err = "已取消"; return false; }
         UpdateFileItem file;
         file.fileName = item.path.substr(item.path.find_last_of("\\/") + 1);
         file.url = httpUrlJoin(cfg_.serverUrl, "files/packages/" + urlEncode(platform_) +
@@ -706,7 +790,7 @@ bool UpdateManager::repair(const ProgressFn& progress, const std::atomic<bool>& 
         auto fileProgress = [&](const std::string& status, int64_t d, int64_t, const std::string& path) {
             if (progress) progress(status, brokenDone + d, brokenTotal, path);
         };
-        if (!downloadFile(file, fileProgress, cancel, err)) return false;
+        if (!downloadFile(file, fileProgress, cancel, err, pause)) return false;
         brokenDone += item.size;
         ++done;
     }

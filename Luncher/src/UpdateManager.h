@@ -46,12 +46,15 @@ public:
     // 检查更新：先基础包后补丁
     bool checkUpdates(UpdateCheckResult& out, std::string& err);
 
-    // 应用一个版本（基础包整包或补丁）
+    // 应用一个版本（基础包整包或补丁），支持按哈希跳过已一致文件与暂停/继续
     bool applyVersion(const std::string& versionId, const ProgressFn& progress,
-                      const std::atomic<bool>& cancel, std::string& err, const VersionInfo* selected = nullptr);
+                      const std::atomic<bool>& cancel, std::string& err,
+                      const VersionInfo* selected = nullptr,
+                      const std::atomic<bool>* pause = nullptr);
 
     // 完整性修复（按当前基础包版本清单）
-    bool repair(const ProgressFn& progress, const std::atomic<bool>& cancel, std::string& err);
+    bool repair(const ProgressFn& progress, const std::atomic<bool>& cancel, std::string& err,
+                const std::atomic<bool>* pause = nullptr);
 
     // 扫描 Paks 目录中的 "*.pending" 暂存补丁，在游戏未运行（文件未被锁定）时交换回基础文件。
     // 返回成功交换的数量；outTotal 为发现的暂存补丁总数。
@@ -81,8 +84,10 @@ private:
     std::string manifestUrl() const;
     std::string versionsUrl() const;
     std::string versionUrl(const std::string& id) const;
+    std::string targetPathFor(const UpdateFileItem& item) const;
     bool downloadFile(const UpdateFileItem& item, const ProgressFn& progress,
-                      const std::atomic<bool>& cancel, std::string& err);
+                      const std::atomic<bool>& cancel, std::string& err,
+                      const std::atomic<bool>* pause = nullptr);
 
     std::string paksDirectory() const;
 
