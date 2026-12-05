@@ -120,3 +120,83 @@ class AccountHTTPTests(unittest.TestCase):
         result, _ = self.request("/api/enabled_versions", body={"versions": []}, headers=headers)
         self.assertTrue(result["ok"])
         self.error(401, "/api/accounts", headers=headers)
+
+    def test_console_html_requires_admin_session(self):
+        def page(path, **headers):
+            with urlopen(Request(self.url + path, headers=headers), timeout=8) as response:
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                return response.read().decode(), response.headers
+
+        self.assertIn('id="login"', page("/")[0])
+        Accounts(self.root).provision_admin("admin", self.admin_password)
+        Accounts(self.root).create("reader", self.viewer_password, "viewer")
+        app.PROJECT_REGISTRY["server_admin_token"] = "local-test-token"
+        viewer = self.login("reader", self.viewer_password)
+        for path in ("/", "/index.html", "/web", "/web/", "/web/index.html"):
+            for headers in ({}, {"Cookie": viewer}, {"Authorization": "Bearer local-test-token"}):
+                html, response_headers = page(path, **headers)
+                self.assertIn('id="login"', html)
+                self.assertNotIn('id="accountTopButton"', html)
+                self.assertIn("frame-ancestors 'none'", response_headers["Content-Security-Policy"])
+
+        login = "/api/auth/admin-login"
+        self.error(401, login, body={"username": "reader", "password": self.viewer_password})
+        self.error(403, login, body={"username": "admin", "password": self.admin_password},
+                   headers={"Origin": "https://other.example"})
+        host = self.url.split("://")[1]
+        _, response_headers = self.request(login, body={"username": "admin", "password": self.admin_password},
+                                           headers={"Origin": "https://" + host})
+        session = SimpleCookie(response_headers["Set-Cookie"])["cu_session"]
+        self.assertTrue(session["secure"])
+        cookie = "cu_session=" + session.value
+        html, _ = page("/web/index.html", Cookie=cookie)
+        self.assertIn('id="accountTopButton"', html)
+        self.assertNotIn('id="login"', html)
+        self.assertIn('id="setLauncherTitle"', html)
+        self.assertIn('id="announcementForm"', html)
+        launcher_title = "/api/launcher/title"
+        title = {"gameTitle": "避难所"}
+        for unauthorized in ("", viewer):
+            self.error(401, launcher_title, body=title, cookie=unauthorized)
+        self.request(launcher_title, body=title, cookie=cookie)
+        self.assertEqual(self.request("/api/launcher/runtime")[0]["gameTitle"], title["gameTitle"])
+        self.request("/api/auth/logout", method="POST", cookie=cookie)
+        self.assertIn('id="login"', page("/", Cookie=cookie)[0])
+
+    def test_announcement_draft_publish_edit_and_unpublish(self):
+        public = "/api/announcements"
+        manage = public + "/manage"
+        draft = {"title": "维护通知", "body": "今晚维护\n请提前退出。", "published": False, "revision": 0}
+        self.assertIsNone(self.request(public)[0]["announcement"])
+        self.error(401, manage, body=draft)
+        accounts = Accounts(self.root)
+        accounts.provision_admin("admin", self.admin_password)
+        accounts.create("reader", self.viewer_password, "viewer")
+        reader = self.login("reader", self.viewer_password)
+        self.error(403, manage, cookie=reader)
+        self.error(403, manage, body=draft, cookie=reader)
+        admin = self.login("admin", self.admin_password)
+        self.error(403, manage, body=draft, cookie=admin, headers={"Origin": "https://other.example"})
+        self.error(400, manage, body={**draft, "body": "", "published": True}, cookie=admin)
+        self.error(400, manage, body={**draft, "title": "字" * 121}, cookie=admin)
+        saved = self.request(manage, body=draft, cookie=admin)[0]["announcement"]
+        self.assertEqual(saved["revision"], 1)
+        self.assertEqual(self.request(manage, cookie=admin)[0]["announcement"], saved)
+        self.assertIsNone(self.request(public)[0]["announcement"])
+        second = self.root / "second"
+        second.mkdir()
+        (second / "config.json").write_text(json.dumps({"project": "Second", "workspace_dir": "workspace"}),
+                                            encoding="utf-8")
+        app.PROJECT_REGISTRY["projects"]["second"] = {"config": "second/config.json"}
+        published = self.request(manage, body={**saved, "published": True}, cookie=admin)[0]["announcement"]
+        visible, headers = self.request(public)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(visible["announcement"], {key: published[key] for key in ("title", "body", "updatedAt")})
+        self.assertIsNone(self.request("/second" + public)[0]["announcement"])
+        self.error(409, manage, body=draft, cookie=admin)
+        edited = self.request(manage, body={**published, "body": "维护延期"}, cookie=admin)[0]["announcement"]
+        self.assertEqual(self.request(public)[0]["announcement"]["body"], "维护延期")
+        self.request(manage, body={**edited, "published": False}, cookie=admin)
+        self.assertIsNone(self.request(public)[0]["announcement"])
+        self.assertEqual(self.request(manage, cookie=admin)[0]["announcement"]["body"], "维护延期")

@@ -32,15 +32,18 @@ import hmac
 import datetime
 import re
 import hashlib
+from html import escape
 import io
 import json
 import mimetypes
 import os
+import secrets
 import shutil
 import sqlite3
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -98,6 +101,7 @@ BASE_DIR = Path(__file__).resolve().parent
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
 SERVER_START_TIME = time.time()
+ANNOUNCEMENT_LOCK = threading.Lock()
 # 供「重启服务器」接口重新拉起同一进程
 _APP_ARGV = []
 # 是否为双击启动（无子命令）：用于决定要不要自动打开浏览器 / 结束时暂停
@@ -153,6 +157,7 @@ RESERVED_PREFIXES = {"api", "web", "files", "platforms"}                # 这些
 API_ENDPOINTS = [
     {"id": "platform_config", "method": "POST", "path": "/api/platform/config", "scope": "admin", "name": "平台配置", "desc": "保存当前平台的基础包、补丁来源和顺序"},
     {"id": "versions",         "method": "GET",    "path": "/api/versions",          "scope": "client", "name": "版本列表",     "desc": "返回所有版本及其元信息"},
+    {"id": "announcements",    "method": "GET",    "path": "/api/announcements",     "scope": "client", "name": "项目公告",     "desc": "获取当前项目已发布的公告"},
     {"id": "version_detail",   "method": "GET",    "path": "/api/version/*",         "scope": "client", "name": "版本详情",     "desc": "返回单个版本的描述与下载信息"},
     {"id": "manifest",         "method": "GET",    "path": "/api/manifest.json",     "scope": "client", "name": "完整性清单",   "desc": "返回文件完整性清单"},
     {"id": "files",            "method": "GET",    "path": "/api/files",             "scope": "client", "name": "云端文件浏览", "desc": "浏览基础包目录"},
@@ -162,6 +167,7 @@ API_ENDPOINTS = [
     {"id": "launcher_bg",      "method": "GET",    "path": "/api/launcher/background","scope": "client", "name": "启动器背景",   "desc": "返回背景图列表"},
     {"id": "launcher_versions","method": "GET",    "path": "/api/launcher/versions", "scope": "admin",  "name": "启动器版本列表", "desc": "返回启动器历史版本"},
     {"id": "launcher_runtime", "method": "GET",    "path": "/api/launcher/runtime",  "scope": "client", "name": "启动器运行时", "desc": "返回运行时下载信息"},
+    {"id": "launcher_title", "method": "POST", "path": "/api/launcher/title", "scope": "admin", "name": "启动器首页标题", "desc": "保存项目的启动器首页标题"},
     {"id": "dirs_list",        "method": "GET",    "path": "/api/dirs/list",         "scope": "admin",  "name": "目录位置列表", "desc": "返回关键目录位置"},
     {"id": "upload",           "method": "POST",   "path": "/api/upload",            "scope": "admin",  "name": "上传版本包",   "desc": "上传并导入版本包"},
     {"id": "versions_reindex", "method": "POST",   "path": "/api/versions/reindex",  "scope": "admin",  "name": "重建版本索引", "desc": "重新扫描版本库"},
@@ -342,7 +348,7 @@ class UpdateHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, abs_path, download_name=None):
+    def _send_file(self, abs_path, download_name=None, *, cache_control=None):
         if not os.path.isfile(abs_path):
             self._send_json({"ok": False, "error": "文件不存在"}, status=404)
             return
@@ -383,6 +389,8 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("ETag", etag)
             self.send_header("Last-Modified", modified)
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             if download_name:
@@ -429,9 +437,12 @@ class UpdateHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
 
-        # 网页管理控制台：默认首页与静态资源（其余请求继续走 API / 文件下发）
-        if path in ("/", "/index.html") or path.startswith("/web/"):
-            rel = "index.html" if path in ("/", "/index.html") else path[len("/web/"):]
+        # 验证会话后才发送控制台 HTML 和资源。
+        if path in ("/", "/index.html", "/web") or path.startswith("/web/"):
+            if not self._admin_session():
+                self._serve_login()
+                return
+            rel = path[len("/web/"):] if path.startswith("/web/") else "index.html"
             self._serve_web_file(rel)
             return
 
@@ -451,6 +462,8 @@ class UpdateHandler(BaseHTTPRequestHandler):
 
         if path == "/api/status":
             self._api_status(query)
+        elif path in ("/api/announcements", "/api/announcements/manage"):
+            self._api_announcement(manage=path.endswith("/manage"))
         elif path == "/api/versions":
             self._api_versions(query)
         elif path.startswith("/api/version/"):
@@ -512,6 +525,75 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "404 Not Found"}, status=404)
 
     # ---------- API ----------
+    def _read_announcement(self, path):
+        try:
+            with path.open(encoding="utf-8") as handle:
+                return json.load(handle)
+        except FileNotFoundError:
+            return {"title": "", "body": "", "published": False, "updatedAt": None, "revision": 0}
+
+    def _api_announcement(self, *, manage):
+        if manage and not self._admin_session():
+            self._send_json({"ok": False, "error": "需要管理员账户登录"}, status=403 if self._identity() else 401)
+            return
+        path = Path(self.cfg["_config_path"]).with_suffix(".announcement.json")
+        try:
+            if self.command == "POST":
+                self._save_announcement(path)
+                return
+            record = self._read_announcement(path)
+            if not manage:
+                record = {key: record[key] for key in ("title", "body", "updatedAt")} if record["published"] else None
+            self._send_json({"ok": True, "announcement": record})
+        except (OSError, ValueError, KeyError, TypeError):
+            self._send_json({"ok": False, "error": "公告存储暂不可用"}, status=503)
+
+    def _save_announcement(self, path):
+        length = self.headers.get("Content-Length", "")
+        if (not length.isascii() or not length.isdecimal() or len(length) > 6
+                or not 0 < int(length) <= 128 * 1024 or self.headers.get_content_type() != "application/json"):
+            self._send_json({"ok": False, "error": "请提交不超过 128 KB 的 JSON 请求体"}, status=400)
+            return
+        data = self._json_body()
+        if data is None:
+            return
+        title, body, published, revision = (data.get(key) for key in ("title", "body", "published", "revision"))
+        if (not isinstance(title, str) or len(title) > 120 or not isinstance(body, str) or len(body) > 10000
+                or type(published) is not bool or type(revision) is not int or revision < 0):
+            self._send_json({"ok": False, "error": "请提交有效的公告，标题最多 120 字，正文最多 10000 字"}, status=400)
+            return
+        title, body = title.strip(), body.strip()
+        try:
+            title.encode("utf-8")
+            body.encode("utf-8")
+        except UnicodeEncodeError:
+            self._send_json({"ok": False, "error": "公告包含无效字符"}, status=400)
+            return
+        if published and not (title and body):
+            self._send_json({"ok": False, "error": "发布公告前请填写标题和正文"}, status=400)
+            return
+        record = None
+        with ANNOUNCEMENT_LOCK:
+            current = self._read_announcement(path)
+            if revision == current["revision"]:
+                record = {
+                    "title": title, "body": body, "published": published, "revision": revision + 1,
+                    "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                }
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+                        temporary = Path(handle.name)
+                        json.dump(record, handle, ensure_ascii=False)
+                    os.replace(temporary, path)
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+        if record is None:
+            self._send_json({"ok": False, "error": "公告已被更新，请刷新页面后重试"}, status=409)
+            return
+        self._send_json({"ok": True, "announcement": record})
+
     def _api_status(self, query):
         index = filter_index_by_platform(load_versions_index(self.cfg), getattr(self, "platform", self.cfg.get("default_platform", self.cfg["platforms"][0])))
         index = add_version_channels(index)
@@ -1272,6 +1354,7 @@ class UpdateHandler(BaseHTTPRequestHandler):
             "maxUploadMb": self.cfg.get("max_upload_mb", 2048),
             "enabledVersions": self.cfg.get("enabled_versions", {}),
             "launcherVersions": self.cfg.get("launcher_versions", {}),
+            "launcherTitle": self.cfg.get("launcher_title", ""),
             "backgroundDir": self.cfg.get("background_dir", ""),
             "storageBackend": "s3" if get_storage(self.cfg).is_remote else "local",
             "storage": self._public_storage_config(),
@@ -1317,7 +1400,12 @@ class UpdateHandler(BaseHTTPRequestHandler):
             digest_ctx.update(f["path"].encode("utf-8")); digest_ctx.update(b"\0")
             digest_ctx.update(str(f["size"]).encode("utf-8")); digest_ctx.update(b"\0")
             digest_ctx.update(f["hash"].encode("utf-8")); digest_ctx.update(b"\0")
-        self._send_json({"ok": True, "version": digest_ctx.hexdigest()[:16] if files else "", "files": files})
+        self._send_json({
+            "ok": True,
+            "version": digest_ctx.hexdigest()[:16] if files else "",
+            "files": files,
+            "gameTitle": self.cfg.get("launcher_title", ""),
+        })
 
     def _api_launcher_versions(self):
         versions = self.cfg.get("launcher_versions") or {}
@@ -1408,6 +1496,29 @@ class UpdateHandler(BaseHTTPRequestHandler):
         self._send_file(abs_path)
 
     # ---------- 网页控制台静态资源 ----------
+    def _send_console_html(self, source, *, csp=None):
+        payload = source.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _serve_login(self):
+        nonce = secrets.token_urlsafe(24)
+        template = (Path(__file__).resolve().parent / "web" / "login.html").read_text(encoding="utf-8")
+        action = self.project_prefix + "/api/auth/admin-login"
+        source = template.replace("__NONCE__", nonce).replace("__LOGIN_ACTION__", escape(action, quote=True))
+        self._send_console_html(source, csp=(
+            f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+            "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        ))
+
     def _serve_web_file(self, rel):
         web_dir = self.cfg.get("web_dir") or os.path.join(SERVER_DIR, "web")
         if not os.path.isdir(web_dir) and os.path.isdir(os.path.join(SERVER_DIR, "web")):
@@ -1444,15 +1555,9 @@ class UpdateHandler(BaseHTTPRequestHandler):
                 text = text.replace("</head>", injection + "</head>", 1)
             else:
                 text = injection + text
-            payload = text.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_console_html(text)
             return
-        self._send_file(abs_path)
+        self._send_file(abs_path, cache_control="no-store")
 
     # ---------- 控制台账户与管理授权 ----------
     def _session_token(self):
@@ -1508,7 +1613,7 @@ class UpdateHandler(BaseHTTPRequestHandler):
         if not ACCOUNTS.enabled:
             self._send_json({"error": "请先在服务器终端运行 create-admin 启用账户"}, status=409)
             return
-        if path not in ("/api/auth/login", "/api/auth/logout") and not self._admin_session():
+        if path not in ("/api/auth/login", "/api/auth/admin-login", "/api/auth/logout") and not self._admin_session():
             self._send_json({"error": "需要管理员账户登录"}, status=403 if self._identity() else 401)
             return
         try:
@@ -1536,11 +1641,12 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "账户存储暂不可用"}, status=503)
 
     def _write_account(self, path, data):
-        if path == "/api/auth/login":
+        if path in ("/api/auth/login", "/api/auth/admin-login"):
             if not ACCOUNTS.allow_login(self.client_address[0]):
                 self._send_json({"error": "尝试次数过多，请稍后重试"}, status=429)
                 return
-            login = ACCOUNTS.login(data.get("username"), data.get("password"))
+            login = ACCOUNTS.login(data.get("username"), data.get("password"),
+                                   admin_only=path == "/api/auth/admin-login")
             if login is None:
                 self._send_json({"error": "账户名或密码无效"}, status=401)
                 return
@@ -1580,12 +1686,15 @@ class UpdateHandler(BaseHTTPRequestHandler):
         if ACCOUNTS.enabled and not self._same_origin():
             self._send_json({"error": "管理请求来源无效"}, status=403)
             return
-        if path in ("/api/auth/login", "/api/auth/logout", "/api/accounts") or path.startswith("/api/accounts/"):
+        if path in ("/api/auth/login", "/api/auth/admin-login", "/api/auth/logout", "/api/accounts") or path.startswith("/api/accounts/"):
             self._handle_accounts(path)
             return
         # 接口启停门控
         if not self._endpoint_allowed(path):
             self._send_json({"ok": False, "error": "该接口已被服务器管理员停用"}, status=403)
+            return
+        if path == "/api/announcements/manage":
+            self._api_announcement(manage=True)
             return
         # 项目注册管理需要“服务器管理员令牌”，独立于单个项目的 admin_token
         if path == "/api/projects":
@@ -1653,6 +1762,8 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self._admin_launcher_add_version()
         elif path == "/api/launcher/publish":
             self._admin_launcher_publish()
+        elif path == "/api/launcher/title":
+            self._admin_launcher_title()
         elif path == "/api/launcher/background/dir":
             self._admin_launcher_bg_dir()
         elif path == "/api/launcher/background/clear":
@@ -2449,6 +2560,19 @@ class UpdateHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": f"启动器版本已发布：{version}"})
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def _admin_launcher_title(self):
+        data = self._json_body()
+        if data is None:
+            return
+        title = data.get("gameTitle")
+        if isinstance(title, str):
+            title = title.strip(" ")
+        if not isinstance(title, str) or len(title) > 24 or (title and not title.isprintable()):
+            self._send_json({"ok": False, "error": "首页标题须为单行文字，最多 24 个字符"}, status=400)
+            return
+        self.cfg = _apply_config_updates({"launcher_title": title}, self.cfg)
+        self._send_json({"ok": True, "gameTitle": title, "message": "首页标题已保存"})
 
     def _admin_launcher_bg_dir(self):
         data = self._json_body()

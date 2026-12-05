@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员登录 · CloudUpdate</title>
+  <style nonce="__NONCE__">
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+      padding: 24px; background: #101722; color: #eef3fa;
+      font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif; color-scheme: dark;
+    }
+    main {
+      width: min(100%, 400px); padding: clamp(24px, 7vw, 40px); border-radius: 16px;
+      background: #182231; border: 1px solid #354357;
+    }
+    p { margin: 0; color: #b9c7d8; }
+    h1 { margin: 6px 0 24px; font-size: 25px; }
+    label { display: block; margin-top: 16px; }
+    input, button { width: 100%; min-height: 44px; border-radius: 8px; font: inherit; }
+    input {
+      margin-top: 6px; padding: 8px 12px; border: 1px solid #52657d;
+      background: #101722; color: inherit;
+    }
+    button {
+      margin-top: 24px; border: 0; padding: 8px 12px;
+      background: #a7d5ff; color: #10263c; font-weight: 650; cursor: pointer;
+    }
+    button:disabled { opacity: .65; cursor: default; }
+    :focus-visible { outline: 2px solid #a7d5ff; outline-offset: 3px; }
+    #message:not(:empty) { margin-top: 14px; color: #ffd1cd; }
+  </style>
+</head>
+<body>
+  <main>
+    <p>CloudUpdate</p>
+    <h1>管理员登录</h1>
+    <form id="login" method="post" action="__LOGIN_ACTION__">
+      <label for="username">管理员账户</label>
+      <input id="username" autocomplete="username" maxlength="32" required>
+      <label for="password">密码</label>
+      <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+      <button type="submit" disabled>登录</button>
+      <p id="message" role="status"></p>
+      <noscript><p>请启用 JavaScript 后登录。</p></noscript>
+    </form>
+  </main>
+  <script nonce="__NONCE__">
+    const form = document.getElementById('login');
+    const username = document.getElementById('username');
+    const password = document.getElementById('password');
+    const message = document.getElementById('message');
+    const button = form.querySelector('button');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      message.textContent = '';
+      const body = JSON.stringify({username: username.value, password: password.value});
+      password.value = '';
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json'},
+          body,
+        });
+        const data = await response.json().catch(() => null);
+        if (response.ok && data?.account?.role === 'admin') {
+          location.reload();
+          return;
+        }
+        message.textContent = response.status === 401 ? '管理员账户或密码有误。'
+          : response.status === 429 ? '尝试次数过多，请稍后重试。'
+          : response.status === 409 ? '管理员账户尚未启用，请联系服务器维护人员。'
+          : '登录服务暂不可用，请稍后重试。';
+      } catch {
+        message.textContent = '无法连接服务器，请稍后重试。';
+      }
+      button.disabled = false;
+      password.focus();
+    });
+    button.disabled = false;
+    addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  </script>
+</body>
+</html>

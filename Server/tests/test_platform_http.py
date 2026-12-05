@@ -103,6 +103,24 @@ class PlatformHTTPTests(unittest.TestCase):
         self.error('/a/Windows/api/version/1.1',404)
         self.assertEqual(self.request('/a/IOS/api/version/1.1')['platform'],'IOS')
         self.assertEqual(self.request('/b/Windows/api/version/1.1')['platform'],'Windows')
+    def test_launcher_title_updates_without_a_runtime_publish(self):
+        runtime_path = '/b/api/launcher/runtime'
+        title_path = '/b/api/launcher/title'
+        original = self.request(runtime_path)
+        self.assertEqual(original['gameTitle'], '')
+        self.assertEqual(original['files'], [])
+        for invalid in (None, 123, '行一\n行二', '星' * 25):
+            self.error(title_path, 400, body={'gameTitle': invalid})
+
+        title = '避难所 · 夏日更新 🌟'
+        self.request(title_path, body={'gameTitle': ' ' + title + ' '})
+        self.assertEqual(self.request(runtime_path), {**original, 'gameTitle': title})
+        self.assertEqual(self.request('/b/api/config')['config']['launcherTitle'], title)
+        self.assertEqual(self.request('/a/api/launcher/runtime')['gameTitle'], '')
+
+        self.request(title_path, body={'gameTitle': ''})
+        self.assertEqual(self.request(runtime_path), original)
+
     def test_config_write_and_relative_paths_stay_in_project(self):
         self.request('/b/IOS/api/platform/config',{'basePackagesRoot':'base','basePackages':{'2.0':'IOS'},'patchSourceDir':'source','hotpatcherOrder':'1.1'})
         config=self.request('/b/IOS/api/platform/config')['config']

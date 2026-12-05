@@ -147,7 +147,7 @@ class Accounts:
                 self.attempts.popitem(last=False)
             return count < 10
 
-    def login(self, username, password):
+    def login(self, username, password, *, admin_only=False):
         try:
             name = normalize_username(username)
         except ValueError:
@@ -165,6 +165,8 @@ class Accounts:
             # 计算密码散列期间可能有管理员重置、停用或删除该账户。
             current = db.execute("SELECT * FROM accounts WHERE username = ?", (name,)).fetchone()
             if current is None or not current["enabled"] or current["password_hash"] != row["password_hash"]:
+                return None
+            if admin_only and current["role"] != "admin":
                 return None
             db.execute("DELETE FROM sessions WHERE expires <= ?", (expires,))
             db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (token_hash(session), name, expires + SESSION_AGE))

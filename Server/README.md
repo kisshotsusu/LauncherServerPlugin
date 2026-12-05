@@ -50,9 +50,16 @@ python run_server.py --config config.json gen-manifest --platform Windows
 
 ### 后台账户
 
-在服务器终端运行 python run_server.py --config config.json create-admin admin，输入两次密码，随后通过「服务器管理 → 账户管理」登录。Windows 打包版使用 CloudUpdateServer.exe 代替 python run_server.py。账户名为 3～32 个英文字母、数字或 ._-，密码至少 12 个字符。
+在服务器终端运行 python run_server.py --config config.json create-admin admin，输入两次密码。访问项目管理地址，在独立登录页验证管理员账户后进入控制台。Windows 打包版使用 CloudUpdateServer.exe 代替 python run_server.py。账户名为 3～32 个英文字母、数字或 ._-，密码至少 12 个字符。
 
-管理员可以创建账户、调整角色、停用、重置密码或删除账户。只读账户可查看后台数据。修改角色、密码或停用会撤销该账户的登录会话，系统保留至少一个启用的管理员。账户和会话保存在主配置所在目录的 .cloud-update-accounts.sqlite3，迁移或备份时请一并保存。创建首位管理员前继续使用原来的管理令牌模式，已配置的令牌仍可供已有 API 客户端使用。
+管理员可以创建账户、调整角色、停用、重置密码或删除账户。只读账户可通过原有账户 API 登录并读取其有权访问的数据。修改角色、密码或停用会撤销该账户的登录会话，系统保留至少一个启用的管理员。账户和会话保存在主配置所在目录的 .cloud-update-accounts.sqlite3，迁移或备份时请一并保存。已配置的管理令牌仍可供已有 API 客户端使用。
+
+### 项目公告
+
+管理员登录后，在当前项目的「公告管理」编辑标题和纯文本正文。勾选「发布给客户端」并保存后立即生效。取消勾选并保存会下线公告，并保留可编辑内容。每个项目维护一条公告，随项目配置保存为 `config.announcement.json`。
+
+- `GET /<项目>/api/announcements` 无需登录。已发布时返回 `{"ok":true,"announcement":{"title":"维护通知","body":"今晚例行维护。","updatedAt":"2026-12-05T12:00:00+00:00"}}`。未发布时 `announcement` 为 `null`。
+- `GET /<项目>/api/announcements/manage` 和 `POST /<项目>/api/announcements/manage` 需要管理员会话。读取包含 `title`、`body`、`published`、`updatedAt` 和 `revision`。保存提交 `title`、`body`、`published` 和最近读取的 `revision`。版本冲突返回 `409`。
 
 ## 配置流程
 
@@ -61,7 +68,10 @@ python run_server.py --config config.json gen-manifest --platform Windows
 3. **项目内部 → 包导入**：选择平台，手动选择基础包产物目录并填写版本号，点击导入基础包。
 4. 手动选择 HotPatcher 输出根目录，或包含 `<版本>_Release.json` 和 `<平台>/` 的单个版本文件夹，点击导入补丁包。来源文件保留，包复制后由工作空间管理。项目界面只展示来源与版本，不展示导入后的内部存储位置。
 5. 把启动器放入 `imports/launcher/<版本>/`，导入后在启动器管理中发布。
+
 6. 在 **版本管理** 开放需要下发的版本。空开放列表表示全部关闭；未设置开放列表表示全部开放。
+
+新版启动器会在启动或点击刷新时同步首页标题和公告。打开当前项目的「启动器管理 → 首页标题」修改标题，留空恢复客户端默认标题。已发布的公告显示在启动器的「动态」页。
 
 修改工作空间位置会整体移动工作空间，目标必须为空，不能与当前目录相互包含。
 

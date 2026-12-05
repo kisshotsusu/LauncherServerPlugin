@@ -170,6 +170,7 @@
         </button>
         <div class="nav-children" id="nav-project">
           <button class="nav-item child" data-tab="packages" data-parent="project" onclick="switchTab('packages')">📥 包导入</button>
+          <button class="nav-item child" data-tab="announcement" data-parent="project" onclick="switchTab('announcement')">📢 公告管理</button>
           <button class="nav-item child" data-tab="oss" data-parent="project" onclick="switchTab('oss')">🗄️ 对象存储</button>
           <button class="nav-item child" data-tab="files" data-parent="project" onclick="switchTab('files')">☁️ 云端文件</button>
           <button class="nav-item child" data-tab="versions" data-parent="project" onclick="switchTab('versions')">📦 版本管理</button>
@@ -197,9 +198,7 @@
       <span class="badge offline" id="serverBadge">连接中...</span>
       <span class="muted" id="serverTime"></span>
       <div class="spacer"></div>
-      <label id="tokenLabel" for="tokenInput" class="muted">管理员令牌</label>
-      <input type="password" id="tokenInput" placeholder="留空则不需要" style="width:180px" onchange="saveToken()">
-      <button id="accountTopButton" type="button" class="ghost hidden" onclick="switchTab('accounts')">账户登录</button>
+      <button id="accountTopButton" type="button" class="ghost" onclick="switchTab('accounts')">账户管理</button>
     </div>
 
     <div class="context-bar"><div><span class="muted">当前项目</span> <strong id="contextProject">—</strong></div><span class="scope-tag">平台配置</span><div class="platform-tabs" id="platformTabs"></div><button class="ghost" onclick="openPlatformManager(window.__PROJECT__)">＋ 配置平台</button><span class="spacer"></span><span class="muted">控制台 v2.7</span></div>
@@ -467,6 +466,14 @@
 
     <div id="tab-launcher" class="tab-panel hidden">
       <div class="card">
+        <h3>首页标题</h3>
+        <div class="btn-row" style="margin-top:8px">
+          <input id="setLauncherTitle" aria-label="启动器首页标题" placeholder="星穹云启（默认）">
+          <button id="saveLauncherTitle" class="green" onclick="saveLauncherTitle()">保存标题</button>
+        </div>
+        <p class="muted">最多 24 个字符。留空恢复默认标题，启动器下次启动或点击刷新时更新。</p>
+      </div>
+      <div class="card" style="margin-top:16px">
         <h3>启动器版本（历史管理）</h3>
         <div class="muted">像游戏基础包一样维护“版本文件夹”历史；发布时把所选文件夹中的 Launcher.exe / SelfUpdater.exe / ui/ 生成发布快照，客户端启动自检自动升级。客户端只需 Launcher.exe，界面资源与 SelfUpdater 首次运行时会自动从服务器拉取到 app/ 子目录。当前发布：<span id="launcherVerSub" style="color:var(--accent2)">-</span></div>
         <table style="margin-top:10px">
@@ -515,6 +522,7 @@
         <h3>API 参考（客户端 / 启动器对接清单）</h3>
         <div style="line-height:1.9" class="muted">
           <div><strong>状态</strong>　<code>GET /api/status</code></div>
+          <div><strong>项目公告</strong>　<code>GET /api/announcements</code></div>
           <div><strong>版本索引</strong>　<code>GET /api/versions</code></div>
           <div><strong>更新描述</strong>　<code>GET /api/version/&lt;id&gt;</code></div>
           <div><strong>完整性清单</strong>　<code>GET /api/manifest.json?platform=Windows</code></div>
@@ -581,15 +589,33 @@
       </div>
     </div>
 
+    <div id="tab-announcement" class="tab-panel hidden">
+      <section class="card">
+        <form id="announcementForm" onsubmit="saveAnnouncement(event)">
+          <fieldset id="announcementFields" disabled style="border:0;padding:0;margin:0;min-width:0">
+            <div class="field">
+              <label for="announcementTitle">标题</label>
+              <input id="announcementTitle" maxlength="120" style="width:100%">
+            </div>
+            <div class="field">
+              <label for="announcementBody">正文</label>
+              <textarea id="announcementBody" maxlength="10000" rows="9" style="width:100%;resize:vertical"></textarea>
+            </div>
+            <div class="field">
+              <label><input type="checkbox" id="announcementPublished"> 发布给客户端</label>
+              <div class="hint">取消勾选后保存，即可下线公告并保留内容。</div>
+            </div>
+            <button type="submit">保存公告</button>
+          </fieldset>
+        </form>
+        <p id="announcementStatus" class="muted" role="status">正在读取公告…</p>
+      </section>
+    </div>
+
     <div id="tab-accounts" class="tab-panel hidden">
       <section class="card" id="accountStatus">
         <h3>控制台账户</h3>
         <p id="accountHint" class="muted" role="status">正在读取登录状态…</p>
-        <form id="accountLogin" class="hidden" onsubmit="loginAccount(event)">
-          <div class="field"><label for="loginUsername">账户名</label><input id="loginUsername" autocomplete="username" required maxlength="32"></div>
-          <div class="field"><label for="loginPassword">密码</label><input id="loginPassword" type="password" autocomplete="current-password" required maxlength="256"></div>
-          <button type="submit">登录</button>
-        </form>
         <button type="button" id="accountSignOut" class="ghost hidden" onclick="logoutAccount()">退出登录</button>
       </section>
       <section id="accountAdmin" class="card hidden" style="margin-top:16px">
@@ -651,7 +677,7 @@
 
 <script>
 const platformKey = "cu_platform_" + (window.__PROJECT__ || location.pathname);
-const state = { sharedDrafts: {}, platformDrafts: {}, selectedPlatform: new URLSearchParams(location.search).get("platform") || localStorage.getItem(platformKey) || window.__PLATFORM__ || "", platformSettings: {}, token: localStorage.getItem('cu_token') || '', status: null, versions: [], files: [], filePath: '', platform: '', baseVersion: '', baseContainers: {}, enabledMap: {}, managePlatform: '', uptimeBase: 0, uptimeAt: 0, launcherVer: null, launcherVersions: [], launcherPublished: '', bg: null, apiList: [], apisToggles: {} };
+const state = { sharedDrafts: {}, platformDrafts: {}, selectedPlatform: new URLSearchParams(location.search).get("platform") || localStorage.getItem(platformKey) || window.__PLATFORM__ || "", platformSettings: {}, status: null, versions: [], files: [], filePath: '', platform: '', baseVersion: '', baseContainers: {}, enabledMap: {}, managePlatform: '', uptimeBase: 0, uptimeAt: 0, launcherVer: null, launcherVersions: [], launcherPublished: '', bg: null, apiList: [], apisToggles: {} };
 const $ = id => document.getElementById(id);
 let endpointAuto = false;
 const STORAGE_PRESETS = {
@@ -662,13 +688,8 @@ const STORAGE_PRESETS = {
   custom: { service: 's3', endpointPattern: '', region: '', addressing: 'virtual', hint: '其他 S3 兼容存储：请按服务商文档填写 endpoint / region / service' },
 };
 
-function saveToken() { state.token = $('tokenInput').value.trim(); localStorage.setItem('cu_token', state.token); toast('令牌已保存', 'ok'); }
-
 function headers(json) {
-  const h = {};
-  if (state.token && !state.session?.enabled) h['Authorization'] = 'Bearer ' + state.token;
-  if (json) h['Content-Type'] = 'application/json';
-  return h;
+  return json ? {'Content-Type': 'application/json'} : {};
 }
 
 function apiUrl(url, prefix = window.__PREFIX__ || '') {
@@ -694,6 +715,7 @@ async function api(url, opts = {}) {
     }
     const data = await resp.json().catch(() => null);
     if (controller.signal.aborted) throw new Error('读取超时，请检查服务器连接后刷新');
+    if (resp.status === 401 && state.session?.account) location.reload();
     if (resp.status === 401 || resp.status === 403) throw new Error(data?.error || '没有管理权限，请登录账户或检查管理令牌');
     if (!resp.ok || (data && data.ok === false)) throw new Error((data && (data.error || data.message)) || ('服务器请求失败（HTTP ' + resp.status + '）'));
     if (data === null) throw new Error(readOnly ? '服务器返回了无效数据，请刷新重试' : '服务器返回了无效数据，操作结果未知，请刷新核对后再操作');
@@ -737,7 +759,7 @@ function fmtSize(bytes) {
   return v.toFixed(1) + ' ' + u[i];
 }
 
-const TAB_TITLES = { accounts: '账户管理', overview: '总览', projects: '项目管理', apis: '接口管理', cert: '证书管理', access: '访问格式管理', control: '运行状态', versions: '版本管理', manifest: '完整性清单', launcher: '启动器管理', settings: '项目设置', packages: '包导入', dirs: '存储管理', oss: '对象存储', files: '云端文件' };
+const TAB_TITLES = { accounts: '账户管理', announcement: '公告管理', overview: '总览', projects: '项目管理', apis: '接口管理', cert: '证书管理', access: '访问格式管理', control: '运行状态', versions: '版本管理', manifest: '完整性清单', launcher: '启动器管理', settings: '项目设置', packages: '包导入', dirs: '存储管理', oss: '对象存储', files: '云端文件' };
 // 父子页面层级关系：服务器管理（父）> 项目内部（子，挂在当前项目下）> 存储管理
 const NAV_TREE = {
   overview: { path: ['总览'] },
@@ -747,6 +769,7 @@ const NAV_TREE = {
   cert:     { parent: 'server',  path: ['服务器管理', '证书管理'] },
   access:   { parent: 'server',  path: ['服务器管理', '访问格式管理'] },
   control:  { parent: 'server',  path: ['服务器管理', '运行状态'] },
+  announcement: { parent: 'project', path: ['{project}', '公告管理'] },
   versions: { parent: 'project', path: ['{project}', '版本管理'] },
   manifest: { parent: 'project', path: ['{project}', '完整性清单'] },
   launcher: { parent: 'project', path: ['{project}', '启动器管理'] },
@@ -794,6 +817,7 @@ function switchTab(name) {
   if (p) expandNav(p);
   renderBreadcrumb(name);
   if (name === 'accounts') refreshAccounts();
+  if (name === 'announcement' && !state.announcement && !state.announcementLoading) loadAnnouncement();
 }
 
 async function switchPlatform(platform) {
@@ -974,7 +998,6 @@ async function loadAll() {
       $('manifestLinks').innerHTML = keys.flatMap(p => (ms[p] || []).filter(x => x.exists).map(x =>
         `<a href="${window.__PREFIX__ || ''}/api/manifest.json?platform=${p}&baseVersion=${x.baseVersion}">${p} ${x.baseVersion} 清单</a>`)).join(' · ');
     }
-    if (state.token && !status.authRequired) toast('服务器未启用令牌，已忽略本地令牌', 'err');
     initManagePlatform();
     renderVersions();
     renderControl();
@@ -1395,6 +1418,7 @@ function renderPendingLaunchers() {
   $('addLauncherButton').disabled = !pending.length;
 }
 function renderLauncherTab() {
+  $('setLauncherTitle').value = state.config.launcherTitle || '';
   renderPendingLaunchers();
   const lv = state.launcherVer;
   $('launcherVerSub').textContent = lv && lv.version
@@ -1463,6 +1487,28 @@ async function publishLauncher(version) {
     toast(r.message, 'ok');
     await loadAll();
   } catch (e) { toast(e.message, 'err'); }
+}
+
+async function saveLauncherTitle() {
+  const input = $('setLauncherTitle');
+  const button = $('saveLauncherTitle');
+  const gameTitle = input.value.trim();
+  if ([...gameTitle].length > 24) { toast('首页标题最多 24 个字符', 'err'); return; }
+  button.disabled = true;
+  try {
+    const r = await api('/api/launcher/title', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({ gameTitle }),
+    });
+    state.config.launcherTitle = r.gameTitle;
+    if (input.value.trim() === gameTitle) input.value = r.gameTitle;
+    toast(r.message, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function saveBgFps() {
@@ -1602,7 +1648,6 @@ async function doUpload(target) {
   try {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', apiUrl(url));
-    if (state.token && !state.session?.enabled) xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) $('upProgress').innerHTML =
         `<div class="progress"><div style="width:${Math.round(e.loaded / e.total * 100)}%"></div></div><div class="muted">${Math.round(e.loaded / e.total * 100)}%</div>`;
@@ -1925,24 +1970,73 @@ async function saveAccess() {
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
 }
 
+function renderAnnouncement(record) {
+  state.announcement = record;
+  $('announcementTitle').value = record.title;
+  $('announcementBody').value = record.body;
+  $('announcementPublished').checked = record.published;
+}
+
+async function loadAnnouncement() {
+  state.announcementLoading = true;
+  const status = $('announcementStatus');
+  status.textContent = '正在读取公告…';
+  try {
+    const {announcement} = await api('/api/announcements/manage');
+    renderAnnouncement(announcement);
+    status.textContent = announcement.published ? '已发布' : announcement.revision ? '未发布' : '暂无公告';
+    $('announcementFields').disabled = false;
+  } catch (e) {
+    status.textContent = e.message;
+  } finally {
+    state.announcementLoading = false;
+  }
+}
+
+async function saveAnnouncement(event) {
+  event.preventDefault();
+  const fields = $('announcementFields');
+  if (fields.disabled || !state.announcement) return;
+  const status = $('announcementStatus');
+  const body = {
+    title: $('announcementTitle').value,
+    body: $('announcementBody').value,
+    published: $('announcementPublished').checked,
+    revision: state.announcement.revision,
+  };
+  fields.disabled = true;
+  status.textContent = '正在保存…';
+  try {
+    const {announcement} = await api('/api/announcements/manage', {
+      method: 'POST', headers: headers(true), body: JSON.stringify(body),
+    });
+    renderAnnouncement(announcement);
+    status.textContent = announcement.published ? '公告已发布' : '公告已保存，客户端不可见';
+  } catch (e) {
+    status.textContent = e.message;
+  } finally {
+    fields.disabled = false;
+  }
+}
+
 function accountRole(role) {
   return role === 'admin' ? '管理员' : '只读';
 }
 
 async function refreshSession() {
   state.session = await api('/api/auth/session');
-  const {enabled, account} = state.session;
-  $('tokenLabel').classList.toggle('hidden', enabled);
-  $('tokenInput').classList.toggle('hidden', enabled);
-  $('accountTopButton').classList.toggle('hidden', !enabled);
-  $('accountTopButton').textContent = account ? account.username + ' · ' + accountRole(account.role) : '账户登录';
+  const {account} = state.session;
+  if (account?.role !== 'admin') {
+    location.reload();
+    return false;
+  }
+  $('accountTopButton').textContent = account.username + ' · ' + accountRole(account.role);
+  return true;
 }
 
 async function refreshAccounts() {
-  const {enabled, account} = state.session || {};
-  $('accountHint').textContent = !enabled ? '在服务器终端运行 create-admin 创建首位管理员并启用账户。'
-    : account ? '已登录：' + account.username + ' · ' + accountRole(account.role) : '请使用控制台账户登录。';
-  $('accountLogin').classList.toggle('hidden', !enabled || !!account);
+  const {account} = state.session || {};
+  $('accountHint').textContent = account ? '已登录：' + account.username + ' · ' + accountRole(account.role) : '请刷新页面重新登录。';
   $('accountSignOut').classList.toggle('hidden', !account);
   const isAdmin = account?.role === 'admin';
   $('accountAdmin').classList.toggle('hidden', !isAdmin);
@@ -1955,21 +2049,6 @@ async function refreshAccounts() {
       <td><button type="button" class="ghost" data-account="${esc(row.username)}" onclick="editAccount(this.dataset.account)">编辑</button>
       <button type="button" class="ghost" data-account="${esc(row.username)}" onclick="deleteAccount(this.dataset.account)">删除</button></td></tr>`).join('');
   } catch (e) { toast(e.message, 'err'); }
-}
-
-async function loginAccount(event) {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector('[type=submit]');
-  button.disabled = true;
-  try {
-    await api('/api/auth/login', {method:'POST',headers:headers(true),body:JSON.stringify({
-      username:$('loginUsername').value, password:$('loginPassword').value
-    })});
-    await refreshSession();
-    switchTab('overview');
-    await loadAll();
-  } catch (e) { $('accountHint').textContent = e.message; }
-  finally { $('loginPassword').value = ''; button.disabled = false; }
 }
 
 async function logoutAccount() {
@@ -2020,10 +2099,7 @@ async function saveAccount(event, account) {
   try {
     await api('/api/accounts/' + encodeURIComponent(account.username), {method:'POST',headers:headers(true),body:JSON.stringify(body)});
     closeModal();
-    if (account.username === state.session.account.username) {
-      await refreshSession();
-      if (!state.session.account) { location.reload(); return; }
-    }
+    if (account.username === state.session.account.username && !await refreshSession()) return;
     await refreshAccounts();
     toast('账户已保存', 'ok');
   } catch (e) { toast(e.message, 'err'); }
@@ -2041,15 +2117,18 @@ async function deleteAccount(username) {
 }
 
 async function startConsole() {
-  try { await refreshSession(); }
-  catch (e) { toast('无法读取账户配置：' + e.message, 'err'); }
-  const blocked = state.session?.enabled && !state.session.account;
+  try {
+    if (!await refreshSession()) return;
+  } catch (e) {
+    toast('无法读取账户配置：' + e.message, 'err');
+    return;
+  }
   const initial = location.hash.slice(1);
-  switchTab(blocked ? 'accounts' : TAB_TITLES[initial] ? initial : 'overview');
-  if (!blocked) await loadAll();
+  switchTab(TAB_TITLES[initial] ? initial : 'overview');
+  await loadAll();
 }
 
-$('tokenInput').value = state.token;
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 startConsole();
 async function refreshStatus() {
   if (state.statusRefreshing || document.hidden) return;
