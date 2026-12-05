@@ -66,6 +66,10 @@
           <button id="installTab" type="button" role="tab" aria-selected="false" aria-controls="installPanel" tabindex="-1">安装</button>
         </div>
         <div id="activityPanel" class="newsPanel" role="tabpanel" aria-labelledby="activityTab">
+          <details id="announcement" hidden>
+            <summary id="announcementTitle"></summary>
+            <div id="announcementBody"></div>
+          </details>
           <div id="operationStatus" role="status" aria-live="polite">就绪</div>
           <div id="transferInfo"></div>
           <div id="currentFile"></div>

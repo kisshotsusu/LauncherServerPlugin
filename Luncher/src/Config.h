@@ -2,10 +2,10 @@
 
 #include <string>
 
-#define CLOUD_LAUNCHER_VERSION "1.0.0"
+#define CLOUD_LAUNCHER_VERSION "0.0.003"
 
 struct LauncherConfig {
-    std::string serverUrl = "http://127.0.0.1:8710";
+    std::string serverUrl = "https://serversetting.susudesu.top/BNS";
     std::string platform = "Windows";
     std::string gamePath;               // 留空 = 启动器所在目录
     std::string frameDir = "Background"; // 序列帧目录（相对启动器）

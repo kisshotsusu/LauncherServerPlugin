@@ -122,6 +122,7 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
   top: 9.1vh;
   left: var(--gutter);
   width: min(44vw, 820px);
+  container-type: inline-size;
 }
 .heroWordmark {
   display: flex;
@@ -152,7 +153,9 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
 #gameTitle {
   margin: clamp(14px, 4.2vh, 52px) 0 clamp(8px, 1.45vh, 20px) -.035em;
   width: max-content;
-  font-size: clamp(42px, calc(132 * var(--u)), 142px);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: min(clamp(42px, calc(132 * var(--u)), 142px), calc(94cqi / var(--title-length, 4)));
   font-weight: 900;
   line-height: 1.08;
   letter-spacing: .047em;
@@ -296,6 +299,10 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
 }
 #operationStatus, #pendingStatus, #installStatus { color: #f2f4f8; overflow-wrap: anywhere; }
 #operationStatus.error { color: #ffc2bc; }
+#announcement { margin-bottom: .45em; }
+#announcement summary { color: var(--focus); cursor: pointer; font-weight: 700; }
+#announcementTitle, #announcementBody { overflow-wrap: anywhere; }
+#announcementBody { margin: .3em 0 .55em 1em; white-space: pre-wrap; }
 #currentFile, #gameDirectory { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #updateDetails summary { color: var(--focus); cursor: pointer; }
 #updateList { padding-left: 1.25em; margin: .2em 0; overflow-wrap: anywhere; }

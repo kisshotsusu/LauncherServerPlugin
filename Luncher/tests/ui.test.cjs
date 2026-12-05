@@ -22,7 +22,19 @@ const context = vm.createContext({URL,console,location:{search:''},innerWidth:12
   window:{chrome:{webview:{postMessage:m=>messages.push(m),addEventListener(){}}},
     addEventListener:(type,fn)=>resizeListeners.add(fn),removeEventListener:(type,fn)=>resizeListeners.delete(fn)},
   document:{getElementById:get,createElement:element,addEventListener(){},querySelectorAll:()=>['btnRefresh','btnRepairMenu','btnSettingsSave','btnBrowse'].map(get)}});
+get('gameTitle').textContent = '星穹云启';
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../ui/app.js'),'utf8'),context);
+context.applyInit({gameTitle:'避难所 · 夏日更新'});
+assert.equal(get('gameTitle').textContent, '避难所 · 夏日更新');
+context.handleHost({type:'game_title',gameTitle:'<b>更新</b>'});
+assert.equal(get('gameTitle').textContent, '<b>更新</b>');
+context.handleHost({type:'game_title',gameTitle:''});
+assert.equal(get('gameTitle').textContent, '星穹云启');
+context.handleHost({type:'announcement',announcement:{title:'维护通知',body:'今晚维护\n<保留原文>'}});
+assert.equal(get('announcement').hidden, false);
+assert.equal(get('announcementBody').textContent, '今晚维护\n<保留原文>');
+context.handleHost({type:'announcement',announcement:null});
+assert.equal(get('announcement').hidden, true);
 context.applyInit({frames:[],busy:false,installed:true,serverUrl:'http://localhost',lastResult:'失败',lastResultOk:false});
 assert.equal(get('operationStatus').textContent,'失败');
 assert.equal(get('operationStatus').classList.contains('error'),true);

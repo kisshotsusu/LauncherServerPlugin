@@ -75,6 +75,17 @@ void cleanupStaleBackgroundFrames(const std::string& dir, const std::set<std::st
     FindClose(h);
 }
 
+bool isTopResizePoint(HWND hwnd, LPARAM screenPoint) {
+    if (IsZoomed(hwnd)) return false;
+
+    POINT point = {GET_X_LPARAM(screenPoint), GET_Y_LPARAM(screenPoint)};
+    ScreenToClient(hwnd, &point);
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int resizeHeight = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
+                             GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    return point.y >= 0 && point.y < resizeHeight;
+}
+
 App* appFromHwnd(HWND hwnd) {
     return reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
@@ -85,6 +96,8 @@ LRESULT CALLBACK WebviewSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     App* app = appFromHwnd(parent);
     if (app && app->window() == parent) {
         if (msg == WM_NCHITTEST) {
+            if (isTopResizePoint(parent, lp)) return HTTRANSPARENT;
+
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             RECT rc;
             GetClientRect(parent, &rc);
@@ -117,6 +130,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
             return 0;
+        }
+        case WM_NCCALCSIZE: {
+            auto* client = wp ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0]
+                              : reinterpret_cast<RECT*>(lp);
+            const LONG top = client->top;
+            const LRESULT result = DefWindowProcW(hwnd, msg, wp, lp);
+            if (!IsZoomed(hwnd)) client->top = top;
+            return result;
+        }
+        case WM_NCHITTEST: {
+            const LRESULT hit = DefWindowProcW(hwnd, msg, wp, lp);
+            if (hit == HTCLIENT && isTopResizePoint(hwnd, lp)) return HTTOP;
+            return hit;
         }
         case WM_SIZE:
             if (app) app->onSize(LOWORD(lp), HIWORD(lp));
@@ -278,6 +304,10 @@ bool App::createWindow() {
     // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2（Win11 圆角，旧系统静默失败）
     DWORD corner = 2;
     DwmSetWindowAttribute(hwnd_, 33, &corner, sizeof(corner));
+    // Suppress the DWM outline while keeping the native resize frame.
+    constexpr DWORD kDwmBorderColorAttribute = 34;
+    constexpr COLORREF kDwmColorNone = 0xFFFFFFFE;
+    DwmSetWindowAttribute(hwnd_, kDwmBorderColorAttribute, &kDwmColorNone, sizeof(kDwmColorNone));
     return true;
 }
 
@@ -553,6 +583,18 @@ void App::onUiEvent(UiEvent* ev) {
             if (webview_) webview_->Reload();
             delete ev;
             return;
+        case 9:  // 首页标题
+            root.obj["type"] = Json::string("game_title");
+            root.obj["gameTitle"] = Json::string(ev->text);
+            break;
+        case 10: {  // 项目公告
+            std::lock_guard<std::mutex> lock(ui_.m);
+            root.obj["type"] = Json::string("announcement");
+            if (ui_.announcementServerUrl == cfg_.serverUrl) {
+                root.obj["announcement"] = Json::parse(ui_.announcementJson);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -652,6 +694,10 @@ std::string App::buildInitJson() {
     Json root = Json::object();
     root.obj["type"] = Json::string("init");
     root.obj["serverUrl"] = Json::string(cfg_.serverUrl);
+    const Json runtime = readLocalRuntimeMetadata();
+    if (runtime.getString("titleServerUrl") == cfg_.serverUrl) {
+        root.obj["gameTitle"] = Json::string(runtime.getString("gameTitle"));
+    }
     root.obj["gamePath"] = Json::string(updater_ ? updater_->gameRoot() : cfg_.gamePath);
     root.obj["frameDir"] = Json::string(cfg_.frameDir);
     root.obj["frameFps"] = Json::number(cfg_.frameFps);
@@ -681,6 +727,9 @@ std::string App::buildInitJson() {
         root.obj["total"] = Json::number(ui_.total);
         root.obj["download"] = Json::boolean(ui_.download);
         root.obj["pendingText"] = Json::string(ui_.pendingText);
+        if (ui_.announcementServerUrl == cfg_.serverUrl) {
+            root.obj["announcement"] = Json::parse(ui_.announcementJson);
+        }
         root.obj["lastResult"] = Json::string(ui_.lastResult);
         root.obj["lastResultOk"] = Json::boolean(ui_.lastResultOk);
 
@@ -788,6 +837,7 @@ void App::startCheck() {
                 }
             }
         } else {
+            applyAfterCheck_.store(false);
             checked_ = true;
             applyOperationResult(false, err);
         }
@@ -929,7 +979,10 @@ bool App::findGameProcess(HANDLE* outHandle) const {
             std::wstring name = pe.szExeFile;
             std::wstring lower = name;
             std::transform(lower.begin(), lower.end(), lower.begin(), ::towlower);
-            if (lower == L"launcher.exe" || lower == L"selfupdater.exe") continue;
+            if (lower == L"launcher.exe" || lower == L"selfupdater.exe" ||
+                lower == L"launcher_old.exe" || lower == L"uninstall.exe" ||
+                lower == L"uninst.exe" || lower.rfind(L"uninstall", 0) == 0 ||
+                lower.rfind(L"unins", 0) == 0) continue;
             HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE |
                                    kProcessSynchronize,
                                    FALSE, pe.th32ProcessID);
@@ -1060,6 +1113,27 @@ void App::endBusySilent() {
     pushUiEvent(1, "", 0, false);
 }
 
+void App::syncAnnouncement() {
+    const std::string serverUrl = cfg_.serverUrl;
+    const HttpResult response = HttpClient().get(httpUrlJoin(serverUrl, "api/announcements"), 5);
+    if (!response.ok()) return;
+
+    const Json data = Json::parse(response.body);
+    if (!data.getBool("ok") || !data.has("announcement")) return;
+    const Json& announcement = data.get("announcement");
+    if (!announcement.isNull() &&
+        (announcement.getString("title").empty() || announcement.getString("body").empty())) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(ui_.m);
+        ui_.announcementServerUrl = serverUrl;
+        ui_.announcementJson = announcement.dump();
+    }
+    pushUiEvent(10, "");
+}
+
 void App::startupSelfCheck() {
     // 1) 启动器自检（静默）
     if (runSelfUpdateCheck(true)) return;  // 发现启动器更新，即将退出
@@ -1093,21 +1167,26 @@ std::string App::runtimePath(const std::string& rel) const {
     return joinPath(runtimeDir_, rel);
 }
 
-std::string App::readLocalRuntimeVersion() const {
+Json App::readLocalRuntimeMetadata() const {
     std::ifstream in(runtimePath("runtime_version.json"), std::ios::binary);
-    if (!in) return "";
+    if (!in) return Json::object();
     std::stringstream ss;
     ss << in.rdbuf();
-    std::string err;
-    Json root = Json::parse(ss.str(), &err);
-    return root.getString("version");
+    Json root = Json::parse(ss.str());
+    return root.type == Json::Type::Object ? root : Json::object();
 }
 
-void App::saveLocalRuntimeVersion(const std::string& version) {
-    Json root = Json::object();
-    root.obj["version"] = Json::string(version);
-    std::ofstream out(runtimePath("runtime_version.json"), std::ios::binary);
-    out << root.dump(2);
+void App::saveLocalRuntimeMetadata(const Json& metadata) {
+    createDirectories(runtimeDir_);
+    const std::string path = runtimePath("runtime_version.json");
+    const std::string temporaryPath = path + ".download";
+    std::ofstream out(temporaryPath, std::ios::binary | std::ios::trunc);
+    out << metadata.dump(2);
+    out.close();
+    if (out) {
+        MoveFileExA(temporaryPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    DeleteFileA(temporaryPath.c_str());
 }
 
 void App::pumpNativeMessages() {
@@ -1174,6 +1253,7 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         pushUiEvent(0, "正在更新启动器资源…");
     }
     cancel_.store(false);
+    if (!blocking) syncAnnouncement();
 
     HttpResult resp = HttpClient().get(httpUrlJoin(cfg_.serverUrl, "api/launcher/runtime"), 15);
     if (!resp.ok()) {
@@ -1188,13 +1268,25 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         if (!blocking) endBusySilent();
         return false;
     }
+    Json local = readLocalRuntimeMetadata();
+    const Json& title = root.get("gameTitle");
+    if (title.type == Json::Type::String) {
+        if (local.getString("titleServerUrl") != cfg_.serverUrl ||
+            local.getString("gameTitle") != title.str) {
+            local.obj["titleServerUrl"] = Json::string(cfg_.serverUrl);
+            local.obj["gameTitle"] = title;
+            saveLocalRuntimeMetadata(local);
+        }
+        if (!blocking) pushUiEvent(9, title.str);
+    }
+
     const std::string remoteVersion = root.getString("version");
     const Json& files = root.get("files");
     if (remoteVersion.empty() || files.type != Json::Type::Array || files.arr.empty()) {
         if (!blocking) endBusySilent();
         return true;  // 服务器未发布运行时资源，跳过
     }
-    const std::string localVersion = readLocalRuntimeVersion();
+    const std::string localVersion = local.getString("version");
     if (!localVersion.empty() && localVersion == remoteVersion) {
         if (!blocking) endBusySilent();
         return true;
@@ -1262,7 +1354,8 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         return false;
     }
 
-    saveLocalRuntimeVersion(remoteVersion);
+    local.obj["version"] = Json::string(remoteVersion);
+    saveLocalRuntimeMetadata(local);
     // 服务器提供了配置文件时重新加载；本地根目录已有配置则本地优先
     const std::string appCfg = runtimePath("config\\launcher_config.json");
     const std::string rootCfg = joinPath(exeDirectory(), "launcher_config.json");

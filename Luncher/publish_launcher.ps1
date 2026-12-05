@@ -76,8 +76,9 @@ Get-ChildItem -LiteralPath (Join-Path $root "Background") -Filter "*.png" -File 
 $versionJson = @{ version = $Version; url = "/files/launcher/Launcher.exe"; note = $Note } | ConvertTo-Json -Depth 4
 Set-Content -Path (Join-Path $serverOut "version.json") -Value $versionJson -Encoding UTF8
 
+$defaultConfig = Get-Content -LiteralPath (Join-Path $root "app\launcher_config.json") -Raw | ConvertFrom-Json
 $cfgJson = @{
-    serverUrl         = "http://127.0.0.1:8710"
+    serverUrl         = $defaultConfig.serverUrl
     platform          = "Windows"
     gamePath          = ""
     frameDir          = "Background"
@@ -96,7 +97,7 @@ CloudUpdate 启动器发布包 v$Version
 
 【客户端部署】
 只需把根目录的 Launcher.exe 拷到目标机器即可。
-首次运行会自动连接服务器（http://127.0.0.1:8710）下载 ui/、SelfUpdater.exe、
+首次运行会自动连接服务器（$($defaultConfig.serverUrl)）下载 ui/、SelfUpdater.exe、
 背景图等到程序目录的 app/ 子文件夹。
 系统要求：Windows 10/11 x64 + Microsoft Edge WebView2 Runtime + VC++ 2015-2022 x64 运行库。
 

@@ -101,7 +101,7 @@ build.bat
 
 | 字段 | 说明 |
 | --- | --- |
-| `serverUrl` | 管理服务器地址，默认 `http://127.0.0.1:8710` |
+| `serverUrl` | BNS 生产服务器地址，默认 `https://serversetting.susudesu.top/BNS` |
 | `platform` | 平台，默认 `Windows` |
 | `gamePath` | 游戏安装目录；留空 = 启动器所在目录 |
 | `frameDir` | 背景序列帧目录（相对启动器），默认 `Background` |
@@ -162,7 +162,7 @@ C++ 推送事件：`init`、`status`、`busy`、`progress`、`pending`、`result
 - `GET /api/launcher/version` 与 `/files/launcher/...`：自升级
 
 本项目的本地管理服务器即 `E:\SVN\LauncherServerPlugin\Server`（Python，端口 8710），
-启动器默认通过 `http://127.0.0.1:8710` 对接。
+BNS 启动器默认连接 `https://serversetting.susudesu.top/BNS`。本地联调时，在启动器设置里把服务器地址改为 `http://127.0.0.1:8710`，按需附加本地项目路径。
 
 ## 注意事项
 

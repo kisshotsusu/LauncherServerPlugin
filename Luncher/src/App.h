@@ -27,6 +27,8 @@ struct UiState {
     bool download = false;
     bool busy = false;
     std::string pendingText;
+    std::string announcementJson;
+    std::string announcementServerUrl;
     std::string lastResult;
     bool lastResultOk = true;
     std::vector<VersionInfo> pending;
@@ -34,7 +36,7 @@ struct UiState {
 
 // 跨线程投递到 UI 线程的事件
 struct UiEvent {
-    int kind = 0;            // 0=状态 1=进度 2=待更新 3=结果 4=忙碌 5=目录选择 6=刷新init 7=游戏运行状态 8=重载页面
+    int kind = 0;            // 0=状态 1=进度 2=待更新 3=结果 4=忙碌 5=目录选择 6=刷新init 7=游戏运行状态 8=重载页面 9=首页标题 10=项目公告
     std::string text;
     double progress = 0;
     double total = 0;        // 总字节数（用于按钮上的速度/进度显示）
@@ -117,12 +119,13 @@ private:
     std::string browseForFolder(const wchar_t* title);
     bool findGameProcess(HANDLE* outHandle) const;
     void startupSelfCheck();
+    void syncAnnouncement();
     bool runSelfUpdateCheck(bool silent);  // true = 已发现启动器更新并交给 SelfUpdater
     std::string runtimePath(const std::string& rel) const;
     std::string readLocalBackgroundVersion() const;
     void saveLocalBackgroundVersion(const std::string& version);
-    std::string readLocalRuntimeVersion() const;
-    void saveLocalRuntimeVersion(const std::string& version);
+    Json readLocalRuntimeMetadata() const;
+    void saveLocalRuntimeMetadata(const Json& metadata);
     void pumpNativeMessages();
     void endBusySilent();
     bool gameInstalled() const;

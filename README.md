@@ -8,6 +8,14 @@
 | `Luncher/` | C++ 启动器（WebView2 二游风格 UI）：检查/下载/更新/修复/启动游戏/自升级 |
 | `Server/` | Python 管理服务器（零第三方依赖）：版本索引、完整性清单、文件仓库、网页管理台 |
 
+## BNS 工程位置
+
+| 工程 | 位置 |
+| --- | --- |
+| Windows 启动器源码 | `E:\SVN\LauncherServerPlugin\Luncher` |
+| CloudUpdate 服务器源码 | `E:\SVN\LauncherServerPlugin\Server` |
+| BNS 启动器生产服务 | `https://serversetting.susudesu.top/BNS` |
+
 ## 架构与更新流程
 
 ```

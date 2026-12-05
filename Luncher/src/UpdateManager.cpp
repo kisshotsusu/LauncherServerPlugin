@@ -134,7 +134,10 @@ std::string UpdateManager::gameExePath() const {
     auto isLauncherExe = [](const std::string& name) {
         std::string n = name;
         std::transform(n.begin(), n.end(), n.begin(), ::tolower);
-        return n == "launcher.exe" || n == "selfupdater.exe" || n == "launcher_old.exe";
+        return n == "launcher.exe" || n == "selfupdater.exe" || n == "launcher_old.exe" ||
+               n == "uninstall.exe" || n == "uninst.exe" ||
+               n.rfind("uninstall", 0) == 0 || n.rfind("unins", 0) == 0 ||
+               n == "cloudupdatelauncher-setup.exe";
     };
 
     std::vector<std::string> exes;
@@ -151,6 +154,7 @@ std::string UpdateManager::gameExePath() const {
                 if (name == "." || name == "..") continue;
                 std::string full = joinPath(dir, name);
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (_stricmp(name.c_str(), "WebView2Data") == 0) continue;
                     dirsHere.push_back(full);
                 } else if (name.size() > 4 &&
                            _stricmp(name.c_str() + name.size() - 4, ".exe") == 0 &&

@@ -3,9 +3,9 @@
   "autoCheckOnStart": true,
   "gamePath": "",
   "frameFps": 12,
-  "launcherVersion": "1.0.0",
+  "launcherVersion": "0.0.003",
   "frameDir": "Background",
   "speedLimitKBps": 0,
   "autoRepairOnStart": false,
-  "serverUrl": "http://127.0.0.1:8710/codebuild"
+  "serverUrl": "https://serversetting.susudesu.top/BNS"
 }

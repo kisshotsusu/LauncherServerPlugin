@@ -277,7 +277,28 @@ function fillSettingsForm() {
   $('setAutoRepair').checked = !!s.autoRepair;
 }
 
+const defaultGameTitle = $('gameTitle').textContent;
+
+function renderGameTitle(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const title = $('gameTitle');
+  title.textContent = text || defaultGameTitle;
+  title.style.setProperty('--title-length', Math.max(4, [...title.textContent].length));
+}
+
+function renderAnnouncement(value) {
+  const announcement = $('announcement');
+  const title = typeof value?.title === 'string' ? value.title : '';
+  const body = typeof value?.body === 'string' ? value.body : '';
+  announcement.hidden = !title || !body;
+  if (announcement.hidden) announcement.open = false;
+  $('announcementTitle').textContent = title;
+  $('announcementBody').textContent = body;
+}
+
 function applyInit(d) {
+  renderGameTitle(d.gameTitle);
+  renderAnnouncement(d.announcement);
   ui.launcherVersion = 'v' + (d.launcherVersion || '1.0.0');
   ui.localVersion = d.localVersion || '未知';
   ui.gamePath = d.gamePath || '—';
@@ -315,6 +336,12 @@ function handleHost(d) {
   switch (d.type) {
     case 'init':
       applyInit(d);
+      break;
+    case 'game_title':
+      renderGameTitle(d.gameTitle);
+      break;
+    case 'announcement':
+      renderAnnouncement(d.announcement);
       break;
     case 'status':
       renderStatus(d.text);
@@ -605,7 +632,7 @@ if (DEMO) {
     ],
     pendingText: '发现 2 个更新版本',
     frameFps: 12,
-    serverUrl: 'http://127.0.0.1:8710',
+    serverUrl: 'https://serversetting.susudesu.top/BNS',
     frameDir: 'Background',
     speedLimitKBps: 0,
     autoCheckOnStart: true,
