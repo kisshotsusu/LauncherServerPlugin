@@ -510,7 +510,12 @@ void App::initWebView() {
                                     [this](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                                         BOOL ok = FALSE;
                                         args->get_IsSuccess(&ok);
-                                        if (!ok && navAttempts_ < 3) {
+                                        if (ok) {
+                                            if (!startupCheckStarted_) {
+                                                startupCheckStarted_ = true;
+                                                spawn([this] { startupSelfCheck(); });
+                                            }
+                                        } else if (navAttempts_ < 3) {
                                             COREWEBVIEW2_WEB_ERROR_STATUS status =
                                                 COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                                             args->get_WebErrorStatus(&status);
@@ -1431,6 +1436,7 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         createDirectories(dir);
 
         const std::string tmp = dest + ".download";
+        DeleteFileA(tmp.c_str());
         const int64_t fileSize = static_cast<int64_t>(f.getNumber("size"));
         bool ok = HttpClient().download(
             fileUrl, tmp, cfg_.speedLimitKBps, 60,
@@ -1583,6 +1589,7 @@ void App::checkBackgroundUpdate() {
         createDirectories(dir);
 
         const std::string tmp = dest + ".download";
+        DeleteFileA(tmp.c_str());
         std::string err;
         const int64_t fileSize = static_cast<int64_t>(f.getNumber("size"));
         bool ok = HttpClient().download(
