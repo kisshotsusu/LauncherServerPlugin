@@ -75,6 +75,78 @@ void cleanupStaleBackgroundFrames(const std::string& dir, const std::set<std::st
     FindClose(h);
 }
 
+std::wstring normalizeDirPath(const std::wstring& raw) {
+    if (raw.empty()) return L"";
+    wchar_t buf[MAX_PATH * 4] = {0};
+    DWORD len = GetFullPathNameW(raw.c_str(), static_cast<DWORD>(std::size(buf)), buf, nullptr);
+    std::wstring out = (len > 0 && len < std::size(buf)) ? std::wstring(buf, len) : raw;
+    std::replace(out.begin(), out.end(), L'/', L'\\');
+    while (out.size() > 3 && out.back() == L'\\') out.pop_back();
+    std::transform(out.begin(), out.end(), out.begin(), ::towlower);
+    return out;
+}
+
+bool isSameOrSubpath(const std::wstring& path, const std::wstring& base) {
+    if (path.empty() || base.empty()) return false;
+    if (path == base) return true;
+    return path.size() > base.size() &&
+           path.compare(0, base.size(), base) == 0 &&
+           path[base.size()] == L'\\';
+}
+
+bool isLauncherReservedEntry(const std::wstring& nameLower) {
+    static const std::set<std::wstring> kReserved = {
+        L"launcher.exe", L"selfupdater.exe", L"launcher_old.exe", L"launcher.exe.new",
+        L"uninstall.exe", L"uninst.exe", L"launcher_config.json", L"runtime_version.json",
+        L"background_version.json", L"ui", L"background", L"webview2data", L"app", L"config"
+    };
+    return kReserved.count(nameLower) > 0;
+}
+
+bool removeTreeRecursive(const std::wstring& dir,
+                         const std::wstring& protectedLauncherDir,
+                         const std::wstring& protectedRuntimeDir,
+                         bool protectLauncherEntries,
+                         int& deletedFiles,
+                         int& failedFiles) {
+    std::wstring pattern = dir;
+    if (!pattern.empty() && pattern.back() != L'\\') pattern += L'\\';
+    pattern += L'*';
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        std::wstring full = dir;
+        if (!full.empty() && full.back() != L'\\') full += L'\\';
+        full += name;
+        std::wstring normFull = normalizeDirPath(full);
+        std::wstring nameLower = name;
+        std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::towlower);
+
+        if (protectLauncherEntries && isLauncherReservedEntry(nameLower)) continue;
+        if (isSameOrSubpath(protectedLauncherDir, normFull) ||
+            isSameOrSubpath(protectedRuntimeDir, normFull)) {
+            continue;
+        }
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            removeTreeRecursive(full, protectedLauncherDir, protectedRuntimeDir, false, deletedFiles, failedFiles);
+            RemoveDirectoryW(full.c_str());
+        } else {
+            SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
+            if (DeleteFileW(full.c_str())) {
+                ++deletedFiles;
+            } else {
+                ++failedFiles;
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return true;
+}
+
 bool isTopResizePoint(HWND hwnd, LPARAM screenPoint) {
     if (IsZoomed(hwnd)) return false;
 
@@ -579,8 +651,11 @@ void App::onUiEvent(UiEvent* ev) {
             root.obj["type"] = Json::string("game_state");
             root.obj["running"] = Json::boolean(ev->flag);
             break;
-        case 8:  // UI 资源已更新，重载页面让新版前端生效
-            if (webview_) webview_->Reload();
+        case 8:  // UI 资源已更新，带时间戳重新导航避免 WebView2 缓存旧前端
+            if (webview_) {
+                std::wstring busted = indexPath_ + L"?v=" + std::to_wstring(GetTickCount64());
+                webview_->Navigate(busted.c_str());
+            }
             delete ev;
             return;
         case 9:  // 首页标题
@@ -645,6 +720,10 @@ void App::handleMessage(const std::string& text) {
         startSelfUpdate();
     } else if (type == "download_game") {
         startDownloadGame();
+    } else if (type == "open_game_dir") {
+        openGameDirectory();
+    } else if (type == "uninstall_game") {
+        startUninstallGame();
     } else if (type == "refresh") {
         sendInit();
         bool busy = false;
@@ -784,6 +863,7 @@ void App::sendInit() {
 
 void App::reportProgress(const std::string& status, int64_t done, int64_t total,
                          const std::string& file, bool download) {
+    if (pause_.load()) return;
     double p = 0;
     {
         std::lock_guard<std::mutex> lock(ui_.m);
@@ -1333,6 +1413,7 @@ bool App::syncRuntime(bool blocking, std::string& err) {
     for (const Json& f : files.arr) totalBytes += static_cast<int64_t>(f.getNumber("size"));
     int64_t doneBytes = 0;
     bool failed = false;
+    std::vector<std::pair<std::string, std::string>> stagedFiles;
     for (const Json& f : files.arr) {
         if (cancel_.load()) { failed = true; break; }
         const std::string rel = f.getString("path");
@@ -1371,21 +1452,27 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         if (!hash.empty()) {
             std::string md5 = fileMD5(tmp, nullptr);
             if (md5.empty() || _stricmp(md5.c_str(), hash.c_str()) != 0) {
+                DeleteFileA(tmp.c_str());
                 failed = true;
                 break;
             }
         }
-        DeleteFileA(dest.c_str());
-        MoveFileExA(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        downloaded = true;
+        stagedFiles.emplace_back(tmp, dest);
         doneBytes += fileSize;
     }
 
     if (failed) {
+        for (const auto& pair : stagedFiles) DeleteFileA(pair.first.c_str());
         if (!blocking) {
             applyOperationResult(false, cancel_.load() ? "操作已取消" : "启动器资源更新失败");
         }
         return false;
+    }
+
+    for (const auto& pair : stagedFiles) {
+        DeleteFileA(pair.second.c_str());
+        MoveFileExA(pair.first.c_str(), pair.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        downloaded = true;
     }
 
     local.obj["version"] = Json::string(remoteVersion);
@@ -1630,6 +1717,82 @@ void App::startDownloadGame() {
     } else {
         pushUiEvent(0, "正在等待更新检查完成…");
     }
+}
+
+void App::openGameDirectory() {
+    std::string dir = updater_ ? updater_->gameRoot() : cfg_.gamePath;
+    if (dir.empty()) dir = exeDirectory();
+    std::wstring wdir = u8w(dir);
+    DWORD attr = GetFileAttributesW(wdir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        pushUiEvent(3, "游戏目录不存在: " + dir, 0, false);
+        return;
+    }
+    HINSTANCE res = ShellExecuteW(hwnd_, L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<intptr_t>(res) <= 32) {
+        pushUiEvent(3, "无法打开游戏目录", 0, false);
+    }
+}
+
+void App::startUninstallGame() {
+    {
+        std::lock_guard<std::mutex> lock(ui_.m);
+        if (ui_.busy) return;
+    }
+    if (!gameRunning_) scanGameProcess();
+    if (gameRunning_) {
+        pushUiEvent(3, "请先关闭游戏后再卸载", 0, false);
+        return;
+    }
+    if (!gameInstalled()) {
+        pushUiEvent(3, "当前未检测到已安装的游戏", 0, false);
+        return;
+    }
+    const std::string gameRoot = updater_ ? updater_->gameRoot() : cfg_.gamePath;
+    if (gameRoot.empty()) {
+        pushUiEvent(3, "游戏目录无效", 0, false);
+        return;
+    }
+    std::wstring prompt = L"确定要卸载游戏并删除以下目录中的游戏文件吗？\n\n" + u8w(gameRoot) +
+                          L"\n\n（启动器本身不会被删除）";
+    if (MessageBoxW(hwnd_, prompt.c_str(), L"卸载游戏", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(ui_.m);
+        if (ui_.busy) return;
+        ui_.busy = true;
+    }
+    opMode_ = 7;
+    pushUiEvent(4, "", 0, true, 0, false, 7);
+    pushUiEvent(0, "正在卸载游戏…");
+
+    const std::wstring wGameRoot = u8w(gameRoot);
+    const std::wstring normGameRoot = normalizeDirPath(wGameRoot);
+    const std::wstring normLauncherDir = normalizeDirPath(u8w(exeDirectory()));
+    const std::wstring normRuntimeDir = normalizeDirPath(u8w(runtimeDir_));
+    const bool sameAsLauncher = (normGameRoot == normLauncherDir) || (normGameRoot == normRuntimeDir);
+
+    spawn([this, wGameRoot, normLauncherDir, normRuntimeDir, sameAsLauncher] {
+        int deletedFiles = 0;
+        int failedFiles = 0;
+        removeTreeRecursive(wGameRoot, normLauncherDir, normRuntimeDir, sameAsLauncher, deletedFiles, failedFiles);
+        updater_ = std::make_unique<UpdateManager>(cfg_);
+        checked_ = false;
+        {
+            std::lock_guard<std::mutex> lock(ui_.m);
+            ui_.pending.clear();
+            ui_.pendingText.clear();
+        }
+        pushUiEvent(2, "");
+        if (failedFiles > 0) {
+            applyOperationResult(false, "游戏已部分卸载，仍有 " + std::to_string(failedFiles) + " 个文件被占用，请关闭相关程序后重试");
+        } else {
+            applyOperationResult(true, "游戏已卸载");
+        }
+        pushUiEvent(6, "", 0, false);
+    });
 }
 
 std::string App::configPath() const {

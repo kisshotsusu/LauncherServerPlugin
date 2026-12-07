@@ -68,6 +68,8 @@ public:
     void startLaunch();
     void startSelfUpdate();
     void startDownloadGame();
+    void openGameDirectory();
+    void startUninstallGame();
     void stopGame();
     void scanGameProcess();
     void checkBackgroundUpdate();

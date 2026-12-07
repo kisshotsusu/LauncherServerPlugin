@@ -247,7 +247,12 @@ bool HttpClient::download(const std::string& url,
                             auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - chunkStart).count();
                             double want = static_cast<double>(read) / rateBytes;
                             if (want > took) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>((want - took) * 1000)));
+                                long remainMs = static_cast<long>((want - took) * 1000);
+                                while (remainMs > 0 && !cancel.load() && !(pause && pause->load())) {
+                                    long step = std::min<long>(remainMs, 50);
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(step));
+                                    remainMs -= step;
+                                }
                             }
                         }
                         if (cancel.load()) { ok = false; outError = "cancelled"; }

@@ -124,8 +124,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
         </button>
         <div id="repairMenu" class="dropdownMenu">
-          <button class="menuItem" type="button" data-action="repair">完整性修复</button>
+          <button class="menuItem" type="button" data-action="repair">验证游戏完整性</button>
+          <button class="menuItem" type="button" data-action="open_game_dir">打开游戏目录</button>
           <button class="menuItem" type="button" data-action="browse">选择游戏目录</button>
+          <button class="menuItem" type="button" data-action="check">检查更新</button>
+          <button class="menuItem danger" type="button" data-action="uninstall_game">卸载游戏</button>
         </div>
       </div>
     </div>
@@ -142,6 +145,7 @@
           <button id="settingsGeneralTab" type="button" role="tab" aria-selected="true" aria-controls="settingsGeneralPanel">通用</button>
           <button id="settingsDownloadTab" type="button" role="tab" aria-selected="false" aria-controls="settingsDownloadPanel" tabindex="-1">游戏与下载</button>
           <button id="settingsBackgroundTab" type="button" role="tab" aria-selected="false" aria-controls="settingsBackgroundPanel" tabindex="-1">背景</button>
+          <button id="settingsAboutTab" type="button" role="tab" aria-selected="false" aria-controls="settingsAboutPanel" tabindex="-1">启动器相关</button>
         </div>
       </div>
       <div class="settingsContent">
@@ -202,6 +206,18 @@
               <div class="settingsRow">
                 <label for="setFps">播放帧率</label>
                 <div class="unitRow"><input id="setFps" type="number" min="1" step="1"><span>FPS</span></div>
+              </div>
+            </div>
+          </fieldset>
+        </section>
+        <section id="settingsAboutPanel" role="tabpanel" aria-labelledby="settingsAboutTab" data-settings-section="settingsAbout" hidden>
+          <h3 class="settingsSectionTitle">启动器相关</h3>
+          <fieldset class="settingsGroup">
+            <legend>版本信息</legend>
+            <div class="settingsCard">
+              <div class="settingsRow">
+                <span>启动器版本号</span>
+                <span id="settingsLauncherVersion" class="settingsValue">0.0.005</span>
               </div>
             </div>
           </fieldset>

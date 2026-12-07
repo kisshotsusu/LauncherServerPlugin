@@ -28,7 +28,7 @@ const ui = {
   status: '就绪',
   localVersion: '未知',
   gamePath: '—',
-  launcherVersion: 'v1.0.0',
+  launcherVersion: 'v0.0.005',
   busy: false,
   paused: false,
   progressShow: false,
@@ -145,17 +145,26 @@ function renderStatus(text) {
   $('operationStatus').classList.remove('error');
 }
 
+function canPauseCurrentOp() {
+  return ui.busy && (ui.opMode === 2 || ui.opMode === 3);
+}
+
+function syncPauseButton() {
+  const btnPause = $('btnPause');
+  if (!btnPause) return;
+  const canPause = canPauseCurrentOp();
+  btnPause.classList.toggle('hidden', !canPause);
+  btnPause.classList.toggle('resuming', ui.paused);
+  btnPause.disabled = !canPause;
+  btnPause.textContent = ui.paused ? '继续' : '暂停';
+}
+
 function renderPaused(paused) {
   ui.paused = !!paused && ui.busy;
   if (ui.paused) {
     dlSpeed = 0; dlLastBytes = 0; dlLastTime = 0; lastDlRender = 0;
   }
-  const btnPause = $('btnPause');
-  const canPause = ui.busy && (ui.opMode === 2 || ui.opMode === 3);
-  btnPause.classList.toggle('hidden', !canPause);
-  btnPause.classList.toggle('resuming', ui.paused);
-  btnPause.disabled = !canPause;
-  btnPause.textContent = ui.paused ? '继续' : '暂停';
+  syncPauseButton();
   updateLaunchButton();
 }
 
@@ -163,14 +172,17 @@ function renderBusy(busy, mode) {
   ui.busy = !!busy;
   ui.opMode = Number(mode) || 0;
   if (!ui.busy) ui.paused = false;
-  $('btnLaunch').disabled = ui.busy;
+  $('btnLaunch').disabled = ui.busy && !canPauseCurrentOp();
   document.querySelectorAll('.menuItem, #btnRepairMenu, #btnRefresh, #btnGameFolder, #btnQuickRepair, #btnBrowse, #btnSettingsSave').forEach((b) => {
     b.disabled = ui.busy;
   });
   if (ui.busy) setRepairMenu(false);
-  $('btnCancel').disabled = false;
-  $('btnCancel').textContent = '取消';
-  $('btnCancel').classList.toggle('hidden', !ui.busy);
+  const btnCancel = $('btnCancel');
+  if (btnCancel) {
+    btnCancel.disabled = false;
+    btnCancel.textContent = '取消';
+    btnCancel.classList.toggle('hidden', !ui.busy);
+  }
   renderPaused(ui.paused);
 }
 
@@ -210,6 +222,7 @@ function renderProgress(show, p, file, total, download, mode) {
   ui.progressTotal = Number(total) || 0;
   ui.downloading = !!download && ui.progressShow;
   ui.opMode = Number(mode) || ui.opMode;
+  syncPauseButton();
   $('currentFile').textContent = ui.progressShow ? ui.progressFile : '';
   $('currentFile').title = ui.progressShow ? ui.progressFile : '';
   ui.remaining = 0;
@@ -315,7 +328,8 @@ function renderAnnouncement(value) {
 function applyInit(d) {
   renderGameTitle(d.gameTitle);
   renderAnnouncement(d.announcement);
-  ui.launcherVersion = 'v' + (d.launcherVersion || '1.0.0');
+  const rawLauncherVersion = d.launcherVersion || '0.0.005';
+  ui.launcherVersion = 'v' + rawLauncherVersion;
   ui.localVersion = d.localVersion || '未知';
   ui.gamePath = d.gamePath || '—';
   ui.checked = !!d.checked;
@@ -323,6 +337,8 @@ function applyInit(d) {
   ui.gameRunning = !!d.gameRunning;
   $('localVersion').textContent = ui.localVersion;
   $('launcherVersion').textContent = '启动器 ' + ui.launcherVersion;
+  const settingsLauncherVersion = $('settingsLauncherVersion');
+  if (settingsLauncherVersion) settingsLauncherVersion.textContent = rawLauncherVersion;
   $('installStatus').textContent = ui.gameInstalled ? '游戏已安装' : '游戏尚未安装';
   $('gameDirectory').textContent = ui.gamePath;
   $('gameDirectory').title = ui.gamePath;
@@ -499,16 +515,20 @@ function updateLaunchButton() {
   const label = $('launchLabel');
   const meta = $('launchMeta');
   const badge = $('launchBadge');
-  const opLabels = { 1: '检查中', 2: '下载中', 3: '修复中', 4: '自检中', 5: '背景更新中', 6: '资源更新中' };
-  btn.classList.remove('updateMode', 'downloadMode', 'runningMode', 'progressMode');
+  const opLabels = { 1: '检查中', 2: '下载中', 3: '修复中', 4: '自检中', 5: '背景更新中', 6: '资源更新中', 7: '卸载中' };
+  const canPause = canPauseCurrentOp();
+  btn.classList.remove('updateMode', 'downloadMode', 'runningMode', 'progressMode', 'pausedMode');
   btn.style.removeProperty('--dl-pct');
-  btn.disabled = ui.busy;
+  btn.disabled = ui.busy && !canPause;
+  btn.title = '';
   meta.textContent = '';
   badge.classList.add('hidden');
 
   if (ui.busy) {
     const action = ui.paused ? '已暂停' : (opLabels[ui.opMode] || '处理中');
     label.textContent = action + (ui.progressShow || ui.paused ? '' : '…');
+    if (ui.paused) btn.classList.add('pausedMode');
+    if (canPause) btn.title = ui.paused ? '点击继续恢复下载' : '点击暂停下载';
     if (ui.progressShow) {
       btn.classList.add('progressMode');
       const percent = Math.round(ui.progress * 100);
@@ -516,9 +536,10 @@ function updateLaunchButton() {
       const eta = (!ui.paused && ui.remaining > 0) ? fmtClock(ui.remaining) : '';
       $('launchPercentValue').textContent = String(percent);
       btn.style.setProperty('--dl-pct', percent + '%');
-      meta.textContent = ui.paused ? '点击继续恢复下载' : [eta, speed].filter(Boolean).join(' · ');
+      meta.textContent = ui.paused ? '点击继续恢复下载' : ([eta, speed].filter(Boolean).join(' · ') || (canPause ? '点击暂停' : ''));
       btn.setAttribute('aria-label', [action + ' ' + percent + '%', eta && '预计剩余 ' + eta, speed].filter(Boolean).join('，'));
     } else {
+      if (canPause) meta.textContent = ui.paused ? '点击继续恢复下载' : '点击暂停';
       btn.setAttribute('aria-label', label.textContent);
     }
     return;
@@ -543,22 +564,29 @@ function updateLaunchButton() {
 }
 
 $('btnLaunch').addEventListener('click', () => {
-  if (ui.busy) return;
+  if (ui.busy) {
+    if (canPauseCurrentOp()) post(ui.paused ? 'resume' : 'pause');
+    return;
+  }
   if (ui.gameRunning) post('close_game');
   else if (!ui.gameInstalled) post('download_game');
   else if (ui.pending.length > 0) post('apply');
   else post('launch');
 });
-$('btnPause').addEventListener('click', () => {
-  if (!ui.busy) return;
-  post(ui.paused ? 'resume' : 'pause');
-});
-$('btnCancel').addEventListener('click', () => {
-  if (!ui.busy) return;
-  $('btnCancel').disabled = true;
-  $('btnCancel').textContent = '正在取消…';
-  post('cancel');
-});
+if ($('btnPause')) {
+  $('btnPause').addEventListener('click', () => {
+    if (!canPauseCurrentOp()) return;
+    post(ui.paused ? 'resume' : 'pause');
+  });
+}
+if ($('btnCancel')) {
+  $('btnCancel').addEventListener('click', () => {
+    if (!ui.busy) return;
+    $('btnCancel').disabled = true;
+    $('btnCancel').textContent = '正在取消…';
+    post('cancel');
+  });
+}
 $('btnRefresh').addEventListener('click', () => post('refresh'));
 
 function bindTabs(names, vertical = false) {
@@ -568,15 +596,18 @@ function bindTabs(names, vertical = false) {
     names.forEach((item) => {
       const active = item === name;
       const tab = $(item + 'Tab');
+      const panel = $(item + 'Panel');
+      if (!tab || !panel) return;
       tab.tabIndex = active ? 0 : -1;
       tab.setAttribute('aria-selected', String(active));
-      $(item + 'Panel').hidden = !active;
+      panel.hidden = !active;
       if (active && focusTab) tab.focus();
     });
   }
 
   names.forEach((name, index) => {
     const tab = $(name + 'Tab');
+    if (!tab) return;
     tab.addEventListener('click', () => select(name));
     tab.addEventListener('keydown', (e) => {
       const destinations = {
@@ -594,7 +625,7 @@ function bindTabs(names, vertical = false) {
 }
 
 const showSection = bindTabs(['activity', 'updates', 'install']);
-const selectSettingsSection = bindTabs(['settingsGeneral', 'settingsDownload', 'settingsBackground'], true);
+const selectSettingsSection = bindTabs(['settingsGeneral', 'settingsDownload', 'settingsBackground', 'settingsAbout'], true);
 $('btnHome').addEventListener('click', () => showSection('activity', true));
 $('btnVersion').addEventListener('click', () => showSection('updates', true));
 $('btnUpdates').addEventListener('click', () => {

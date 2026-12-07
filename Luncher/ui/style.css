@@ -337,6 +337,7 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
 .launchBtn.downloadMode { --surface: #205469; }
 .launchBtn.updateMode { --surface: #5a3a31; }
 .launchBtn.runningMode { --surface: #612f46; }
+.launchBtn.pausedMode { --surface: #274a3e; }
 .launchBtn:disabled { opacity: 1; cursor: wait; }
 .launchBtn:hover:not(:disabled) { filter: brightness(1.23); transform: translateY(-2px); }
 .launchBtn:active:not(:disabled) { transform: translateY(0); }
@@ -445,6 +446,8 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
 .dropdownMenu.open { visibility: visible; opacity: 1; transform: translateY(0); }
 .menuItem { display: block; width: 100%; border-radius: 7px; text-align: left; padding: .75em .85em; font-size: 13px; }
 .menuItem:hover { background: rgba(218, 237, 249, .13); }
+.menuItem.danger { color: #ffb8b2; }
+.menuItem.danger:hover { background: rgba(214, 72, 72, .22); color: #ffd9d6; }
 
 /* 设置弹窗 */
 #settingsPanel {
@@ -555,6 +558,7 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
 .settingsRow + .settingsRow { border-top: 1px solid #3c444e; }
 .settingsRow label { flex-shrink: 0; }
 .settingsRow small { display: block; color: var(--ink-dim); font-size: .76em; margin-top: 3px; }
+.settingsValue { color: var(--ink-dim); font-family: "Bahnschrift", "Microsoft YaHei UI", monospace; user-select: text; }
 .settingsRow input:not([type="checkbox"]) {
   width: min(58%, 510px);
   min-width: 0;
