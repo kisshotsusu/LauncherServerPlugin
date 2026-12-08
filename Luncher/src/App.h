@@ -94,6 +94,8 @@ private:
     std::unique_ptr<UpdateManager> updater_;
     UiState ui_;
     std::atomic<bool> cancel_{false};
+    std::atomic<bool> bgCancel_{false};
+    std::atomic<bool> bgSyncing_{false};
     std::atomic<bool> pause_{false};
     std::atomic<int> opMode_{0};
     std::atomic<bool> gameRunning_{false};

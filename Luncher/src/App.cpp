@@ -255,6 +255,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }  // namespace
 
 App::~App() {
+    cancel_.store(true);
+    bgCancel_.store(true);
     if (webviewHwnd_ && origWebviewProc_ && IsWindow(webviewHwnd_)) {
         SetWindowLongPtrW(webviewHwnd_, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(origWebviewProc_));
@@ -731,19 +733,14 @@ void App::handleMessage(const std::string& text) {
         startUninstallGame();
     } else if (type == "refresh") {
         sendInit();
-        bool busy = false;
-        {
-            std::lock_guard<std::mutex> lock(ui_.m);
-            busy = ui_.busy;
-        }
-        if (!busy) {
-            spawn([this] {
-                std::string runtimeErr;
-                syncRuntime(false, runtimeErr);
-                checkBackgroundUpdate();
-                startCheck();
-            });
-        }
+        startCheck();
+        spawn([this] {
+            if (bgSyncing_.exchange(true)) return;
+            std::string runtimeErr;
+            syncRuntime(false, runtimeErr);
+            checkBackgroundUpdate();
+            bgSyncing_.store(false);
+        });
     } else if (type == "close_game") {
         stopGame();
     } else if (type == "pause") {
@@ -1141,23 +1138,23 @@ void App::startSelfUpdate() {
 }
 
 bool App::runSelfUpdateCheck(bool silent) {
-    {
+    if (!silent) {
         std::lock_guard<std::mutex> lock(ui_.m);
         if (ui_.busy) return false;
         ui_.busy = true;
+        opMode_ = 4;
+        pushUiEvent(4, "", 0, true, 0, false, 4);
+        pushUiEvent(0, "正在检查启动器更新…");
+        cancel_.store(false);
     }
-    opMode_ = 4;
-    pushUiEvent(4, "", 0, true, 0, false, 4);
-    pushUiEvent(0, silent ? "启动器自检中…" : "正在检查启动器更新…");
 
-    cancel_.store(false);
-    std::string url = httpUrlJoin(cfg_.serverUrl, "api/launcher/version");
+    const std::string serverUrl = cfg_.serverUrl;
+    const std::string currentLauncherVersion = cfg_.launcherVersion;
+    const long speedLimit = cfg_.speedLimitKBps;
+    std::string url = httpUrlJoin(serverUrl, "api/launcher/version");
     HttpResult resp = HttpClient().get(url, 15);
     if (!resp.ok()) {
-        if (silent) {
-            pushUiEvent(0, "启动器自检完成");
-            endBusySilent();
-        } else {
+        if (!silent) {
             applyOperationResult(false, "无法获取启动器版本信息");
         }
         return false;
@@ -1167,27 +1164,34 @@ bool App::runSelfUpdateCheck(bool silent) {
     std::string remoteVersion = root.getString("version");
     std::string fileUrl = root.getString("url");
     if (remoteVersion.empty() || fileUrl.empty()) {
-        if (silent) {
-            pushUiEvent(0, "启动器自检完成");
-            endBusySilent();
-        } else {
+        if (!silent) {
             applyOperationResult(false, "启动器版本信息无效");
         }
         return false;
     }
-    if (!versionNewer(remoteVersion, cfg_.launcherVersion)) {
-        if (silent) pushUiEvent(0, "启动器已是最新版本");
-        applyOperationResult(true, "启动器已是最新版本 " + cfg_.launcherVersion);
+    if (!versionNewer(remoteVersion, currentLauncherVersion)) {
+        if (!silent) {
+            applyOperationResult(true, "启动器已是最新版本 " + currentLauncherVersion);
+        }
         return false;
+    }
+    // 发现启动器新版本时再接管状态并下载自更新包
+    if (silent) {
+        std::lock_guard<std::mutex> lock(ui_.m);
+        if (ui_.busy) return false;
+        ui_.busy = true;
+        opMode_ = 4;
+        pushUiEvent(4, "", 0, true, 0, false, 4);
+        cancel_.store(false);
     }
     pushUiEvent(0, "发现启动器新版本 " + remoteVersion + "，正在下载…");
     std::string downloadUrl = fileUrl;
-    if (fileUrl.rfind("http", 0) != 0) downloadUrl = httpUrlJoin(cfg_.serverUrl, fileUrl);
+    if (fileUrl.rfind("http", 0) != 0) downloadUrl = httpUrlJoin(serverUrl, fileUrl);
     std::string dest = joinPath(exeDirectory(), "Launcher.exe.new");
     std::string err;
     std::string updaterExe = runtimePath("SelfUpdater.exe");
     bool ok = HttpClient().download(
-        downloadUrl, dest, cfg_.speedLimitKBps, 120,
+        downloadUrl, dest, speedLimit, 120,
         [this](int64_t done, int64_t total) {
             reportProgress("正在下载启动器更新…", done, total, "Launcher.exe");
         },
@@ -1254,15 +1258,18 @@ void App::syncAnnouncement() {
 }
 
 void App::startupSelfCheck() {
-    // 1) 启动器自检（静默）
-    if (runSelfUpdateCheck(true)) return;  // 发现启动器更新，即将退出
-    // 2) 运行时资源自检（ui / SelfUpdater / 配置）
-    std::string runtimeErr;
-    syncRuntime(false, runtimeErr);
-    // 3) 背景资源自检（自动更新背景图）
-    checkBackgroundUpdate();
-    // 4) 游戏更新检查（自动自检）
+    // 1) 立即检查游戏更新，不被启动器自身/UI/背景资源同步阻塞
     if (cfg_.autoCheckOnStart) startCheck();
+    // 2) 在独立后台线程静默同步启动器自更新、运行时资源与背景资源，不占用主操作状态
+    spawn([this] {
+        if (bgSyncing_.exchange(true)) return;
+        if (!runSelfUpdateCheck(true)) {
+            std::string runtimeErr;
+            syncRuntime(false, runtimeErr);
+            checkBackgroundUpdate();
+        }
+        bgSyncing_.store(false);
+    });
 }
 
 std::string App::readLocalBackgroundVersion() const {
@@ -1361,38 +1368,29 @@ void App::onPaintNative(HDC hdc, const RECT& /*rc*/) {
 }
 
 bool App::syncRuntime(bool blocking, std::string& err) {
-    if (!blocking) {
-        {
-            std::lock_guard<std::mutex> lock(ui_.m);
-            if (ui_.busy) return true;
-            ui_.busy = true;
-        }
-        opMode_ = 6;
-        pushUiEvent(4, "", 0, true, 0, false, 6);
-        pushUiEvent(0, "正在更新启动器资源…");
-    }
-    cancel_.store(false);
+    const std::string serverUrl = cfg_.serverUrl;
+    const long speedLimit = cfg_.speedLimitKBps;
+    const std::atomic<bool>& stopFlag = blocking ? cancel_ : bgCancel_;
+    if (blocking) cancel_.store(false);
     if (!blocking) syncAnnouncement();
 
-    HttpResult resp = HttpClient().get(httpUrlJoin(cfg_.serverUrl, "api/launcher/runtime"), 15);
+    HttpResult resp = HttpClient().get(httpUrlJoin(serverUrl, "api/launcher/runtime"), 15);
     if (!resp.ok()) {
         err = resp.error.empty() ? ("HTTP " + std::to_string(resp.status)) : resp.error;
-        if (!blocking) endBusySilent();
         return false;
     }
     std::string jerr;
     Json root = Json::parse(resp.body, &jerr);
     if (root.type != Json::Type::Object) {
         err = "运行时清单解析失败";
-        if (!blocking) endBusySilent();
         return false;
     }
     Json local = readLocalRuntimeMetadata();
     const Json& title = root.get("gameTitle");
     if (title.type == Json::Type::String) {
-        if (local.getString("titleServerUrl") != cfg_.serverUrl ||
+        if (local.getString("titleServerUrl") != serverUrl ||
             local.getString("gameTitle") != title.str) {
-            local.obj["titleServerUrl"] = Json::string(cfg_.serverUrl);
+            local.obj["titleServerUrl"] = Json::string(serverUrl);
             local.obj["gameTitle"] = title;
             saveLocalRuntimeMetadata(local);
         }
@@ -1402,12 +1400,10 @@ bool App::syncRuntime(bool blocking, std::string& err) {
     const std::string remoteVersion = root.getString("version");
     const Json& files = root.get("files");
     if (remoteVersion.empty() || files.type != Json::Type::Array || files.arr.empty()) {
-        if (!blocking) endBusySilent();
         return true;  // 服务器未发布运行时资源，跳过
     }
     const std::string localVersion = local.getString("version");
     if (!localVersion.empty() && localVersion == remoteVersion) {
-        if (!blocking) endBusySilent();
         return true;
     }
 
@@ -1420,13 +1416,13 @@ bool App::syncRuntime(bool blocking, std::string& err) {
     bool failed = false;
     std::vector<std::pair<std::string, std::string>> stagedFiles;
     for (const Json& f : files.arr) {
-        if (cancel_.load()) { failed = true; break; }
+        if (stopFlag.load()) { failed = true; break; }
         const std::string rel = f.getString("path");
         if (rel.empty() || rel.find("..") != std::string::npos) continue;
         std::string fileUrl = f.getString("url");
-        if (fileUrl.rfind("http", 0) != 0) fileUrl = httpUrlJoin(cfg_.serverUrl, fileUrl);
+        if (fileUrl.rfind("http", 0) != 0) fileUrl = httpUrlJoin(serverUrl, fileUrl);
 
-        bootstrapText_ = "正在下载 " + rel + " …";
+        if (blocking) bootstrapText_ = "正在下载 " + rel + " …";
         // 分发目录的本机配置与运行时资源同级，服务器配置单独保存。
         const bool serverConfig = portable && _stricmp(rel.c_str(), "launcher_config.json") == 0;
         const std::string dest = runtimePath(serverConfig ? "config\\launcher_config.json" : rel);
@@ -1449,7 +1445,7 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         }
         DeleteFileA(tmp.c_str());
         bool ok = HttpClient().download(
-            fileUrl, tmp, cfg_.speedLimitKBps, 60,
+            fileUrl, tmp, speedLimit, 60,
             [&](int64_t done, int64_t) {
                 if (blocking) {
                     bootstrapProgress_ = totalBytes > 0
@@ -1457,11 +1453,9 @@ bool App::syncRuntime(bool blocking, std::string& err) {
                         : 0;
                     InvalidateRect(hwnd_, nullptr, FALSE);
                     pumpNativeMessages();
-                } else {
-                    reportProgress("正在更新启动器资源…", doneBytes + done, totalBytes, rel, false);
                 }
             },
-            cancel_, err);
+            stopFlag, err);
         if (!ok) { failed = true; break; }
 
         if (!hash.empty()) {
@@ -1478,9 +1472,6 @@ bool App::syncRuntime(bool blocking, std::string& err) {
 
     if (failed) {
         for (const auto& pair : stagedFiles) DeleteFileA(pair.first.c_str());
-        if (!blocking) {
-            applyOperationResult(false, cancel_.load() ? "操作已取消" : "启动器资源更新失败");
-        }
         return false;
     }
 
@@ -1492,17 +1483,22 @@ bool App::syncRuntime(bool blocking, std::string& err) {
 
     local.obj["version"] = Json::string(remoteVersion);
     saveLocalRuntimeMetadata(local);
-    // 服务器提供了配置文件时重新加载；本地根目录已有配置则本地优先
+    // 服务器提供了配置文件时重新加载；本地根目录已有配置则本地优先，且不在主任务忙碌时替换 updater_
     const std::string appCfg = runtimePath("config\\launcher_config.json");
     const std::string rootCfg = joinPath(exeDirectory(), "launcher_config.json");
-    if (GetFileAttributesA(appCfg.c_str()) != INVALID_FILE_ATTRIBUTES &&
+    bool isBusy = false;
+    {
+        std::lock_guard<std::mutex> lock(ui_.m);
+        isBusy = ui_.busy;
+    }
+    if (!isBusy &&
+        GetFileAttributesA(appCfg.c_str()) != INVALID_FILE_ATTRIBUTES &&
         GetFileAttributesA(rootCfg.c_str()) == INVALID_FILE_ATTRIBUTES) {
         cfg_ = ConfigStore::load(appCfg);
         updater_ = std::make_unique<UpdateManager>(cfg_);
     }
-    if (!blocking) {
-        applyOperationResult(true, "启动器资源已更新");
-        if (downloaded) pushUiEvent(8, "", 0, false);  // 重载页面应用新版前端
+    if (!blocking && downloaded && !isBusy) {
+        pushUiEvent(8, "", 0, false);  // 仅空闲时重载页面应用新版前端，避免打断游戏下载/检查
     }
     return true;
 }
@@ -1533,33 +1529,18 @@ bool App::bootstrapRuntime() {
 }
 
 void App::checkBackgroundUpdate() {
-    {
-        std::lock_guard<std::mutex> lock(ui_.m);
-        if (ui_.busy) return;
-        ui_.busy = true;
-    }
-    opMode_ = 5;
-    pushUiEvent(4, "", 0, true, 0, false, 5);
-    pushUiEvent(0, "正在检查背景资源…");
-    cancel_.store(false);
+    const std::string serverUrl = cfg_.serverUrl;
+    const std::string frameDirRel = cfg_.frameDir;
+    const long speedLimit = cfg_.speedLimitKBps;
 
-    HttpResult resp = HttpClient().get(httpUrlJoin(cfg_.serverUrl, "api/launcher/background"), 15);
-    if (!resp.ok()) {
-        endBusySilent();  // 服务器未配置背景时静默跳过
-        return;
-    }
+    HttpResult resp = HttpClient().get(httpUrlJoin(serverUrl, "api/launcher/background"), 15);
+    if (!resp.ok()) return;  // 服务器未配置背景时静默跳过
     std::string jerr;
     Json root = Json::parse(resp.body, &jerr);
-    if (root.type != Json::Type::Object) {
-        endBusySilent();
-        return;
-    }
+    if (root.type != Json::Type::Object) return;
     const std::string remoteVersion = root.getString("version");
     const Json& files = root.get("files");
-    if (remoteVersion.empty() || files.type != Json::Type::Array || files.arr.empty()) {
-        endBusySilent();
-        return;
-    }
+    if (remoteVersion.empty() || files.type != Json::Type::Array || files.arr.empty()) return;
     std::set<std::string> keepNames;
     for (const Json& f : files.arr) {
         std::string name = f.getString("name");
@@ -1567,29 +1548,23 @@ void App::checkBackgroundUpdate() {
         std::transform(low.begin(), low.end(), low.begin(), ::tolower);
         if (!low.empty()) keepNames.insert(low);
     }
-    const std::string frameDir = runtimePath(cfg_.frameDir);
+    const std::string frameDir = runtimePath(frameDirRel);
 
     const std::string localVersion = readLocalBackgroundVersion();
     // 版本不一致即更新（切换背景文件夹后版本可能回退，不能只按“更新”比较）
     if (!localVersion.empty() && remoteVersion == localVersion) {
         cleanupStaleBackgroundFrames(frameDir, keepNames);
-        endBusySilent();
         return;
     }
 
-    int64_t totalBytes = 0;
-    for (const Json& f : files.arr) {
-        totalBytes += static_cast<int64_t>(f.getNumber("size"));
-    }
-    int64_t doneBytes = 0;
     bool failed = false;
     for (const Json& f : files.arr) {
-        if (cancel_.load()) { failed = true; break; }
+        if (bgCancel_.load()) { failed = true; break; }
         std::string name = f.getString("name");
         if (name.empty()) continue;
         std::string fileUrl = f.getString("url");
         if (fileUrl.rfind("http", 0) != 0) {
-            fileUrl = httpUrlJoin(cfg_.serverUrl, fileUrl);
+            fileUrl = httpUrlJoin(serverUrl, fileUrl);
         }
         std::string dest = joinPath(frameDir, name);
         std::string dir = dest;
@@ -1597,35 +1572,36 @@ void App::checkBackgroundUpdate() {
         if (pos != std::string::npos) dir = dir.substr(0, pos);
         createDirectories(dir);
 
+        const std::string hash = f.getString("hash");
         const std::string tmp = dest + ".download";
+        if (!hash.empty() && GetFileAttributesA(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::string existingMd5 = fileMD5(dest, nullptr);
+            if (!existingMd5.empty() && _stricmp(existingMd5.c_str(), hash.c_str()) == 0) {
+                DeleteFileA(tmp.c_str());
+                continue;
+            }
+        }
         DeleteFileA(tmp.c_str());
         std::string err;
-        const int64_t fileSize = static_cast<int64_t>(f.getNumber("size"));
         bool ok = HttpClient().download(
-            fileUrl, tmp, cfg_.speedLimitKBps, 60,
-            [&](int64_t done, int64_t) {
-                reportProgress("正在更新背景资源…", doneBytes + done, totalBytes, name, false);
-            },
-            cancel_, err);
+            fileUrl, tmp, speedLimit, 60,
+            nullptr,
+            bgCancel_, err);
         if (!ok) { failed = true; break; }
 
-        const std::string hash = f.getString("hash");
         if (!hash.empty()) {
             std::string md5 = fileMD5(tmp, nullptr);
             if (md5.empty() || _stricmp(md5.c_str(), hash.c_str()) != 0) {
+                DeleteFileA(tmp.c_str());
                 failed = true;
                 break;
             }
         }
         DeleteFileA(dest.c_str());
         MoveFileExA(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        doneBytes += fileSize;
     }
 
-    if (failed) {
-        applyOperationResult(false, cancel_.load() ? "操作已取消" : "背景资源更新失败");
-        return;
-    }
+    if (failed) return;
     cleanupStaleBackgroundFrames(frameDir, keepNames);
 
     double fps = root.getNumber("frameFps", 0);
@@ -1635,8 +1611,7 @@ void App::checkBackgroundUpdate() {
     }
     saveLocalBackgroundVersion(remoteVersion);
     loadFrames();
-    applyOperationResult(true, "背景资源已更新");
-    pushUiEvent(6, "", 0, false);  // 回 UI 线程重新映射并刷新前端
+    pushUiEvent(6, "", 0, false);  // 回 UI 线程重新映射并刷新前端背景帧
 }
 
 /* ---------- 设置与目录选择 ---------- */
