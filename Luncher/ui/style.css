@@ -46,24 +46,31 @@ svg[stroke] { stroke-linecap: round; stroke-linejoin: round; }
   position: absolute;
   z-index: 5;
   inset: 0 0 auto;
-  height: clamp(38px, calc(72 * var(--u)), 74px);
+  height: clamp(44px, calc(72 * var(--u)), 74px);
   display: flex;
   justify-content: flex-end;
-  align-items: stretch;
-  padding-right: clamp(8px, 0.6vw, 14px);
+  align-items: center;
+  padding: clamp(6px, 0.7vw, 12px) clamp(10px, 0.9vw, 18px) 0;
 }
-.windowControls { display: flex; }
+.windowControls { display: flex; align-items: center; gap: clamp(8px, calc(12 * var(--u)), 12px); }
 .winBtn {
   display: grid;
   place-items: center;
-  width: clamp(35px, calc(65 * var(--u)), 62px);
-  color: #edf2f9;
-  transition: background .18s;
+  width: clamp(32px, calc(44 * var(--u)), 44px);
+  height: clamp(32px, calc(44 * var(--u)), 44px);
+  border-radius: 50%;
+  background: rgba(12, 22, 36, .66);
+  border: 1px solid rgba(226, 241, 255, .24);
+  box-shadow: 0 4px 14px rgba(3, 9, 20, .35);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f4f8fd;
+  transition: background .18s, border-color .18s, transform .15s;
 }
-.winBtn svg { width: clamp(16px, calc(25 * var(--u)), 26px); height: auto; }
-.winBtn:hover { background: rgba(255, 255, 255, .12); }
-.winBtn.danger:hover { background: #9d3b46; }
-.winBtn:focus-visible { outline-offset: -4px; }
+.winBtn svg { width: clamp(15px, calc(21 * var(--u)), 22px); height: auto; }
+.winBtn:hover { background: rgba(28, 47, 72, .88); border-color: rgba(226, 241, 255, .45); }
+.winBtn.danger:hover { background: rgba(168, 52, 66, .92); border-color: rgba(255, 196, 202, .5); }
+.winBtn:focus-visible { outline-offset: 2px; }
 
 /* 侧栏 */
 .leftRail {

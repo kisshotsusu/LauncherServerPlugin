@@ -1436,8 +1436,18 @@ bool App::syncRuntime(bool blocking, std::string& err) {
         createDirectories(dir);
 
         const std::string tmp = dest + ".download";
-        DeleteFileA(tmp.c_str());
         const int64_t fileSize = static_cast<int64_t>(f.getNumber("size"));
+        const std::string hash = f.getString("hash");
+        // 本地文件已存在且哈希一致时直接跳过，避免重复下载未变更的资源
+        if (!hash.empty() && GetFileAttributesA(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::string existingMd5 = fileMD5(dest, nullptr);
+            if (!existingMd5.empty() && _stricmp(existingMd5.c_str(), hash.c_str()) == 0) {
+                DeleteFileA(tmp.c_str());
+                doneBytes += fileSize;
+                continue;
+            }
+        }
+        DeleteFileA(tmp.c_str());
         bool ok = HttpClient().download(
             fileUrl, tmp, cfg_.speedLimitKBps, 60,
             [&](int64_t done, int64_t) {
@@ -1454,7 +1464,6 @@ bool App::syncRuntime(bool blocking, std::string& err) {
             cancel_, err);
         if (!ok) { failed = true; break; }
 
-        const std::string hash = f.getString("hash");
         if (!hash.empty()) {
             std::string md5 = fileMD5(tmp, nullptr);
             if (md5.empty() || _stricmp(md5.c_str(), hash.c_str()) != 0) {
