@@ -28,6 +28,10 @@ UCloudUpdateSettings::UCloudUpdateSettings()
 	LanServerUrl = TEXT("");
 	bLanFallbackInEditor = false;
 	LanFallbackCacheSeconds = 30.0f;
+	bEnableShaderPrecompile = true;
+	ShaderPrecacheManifest = nullptr;
+	ShaderPrecompileBatchSize = 8;
+	bSkipShaderPrecompileInEditor = false;
 }
 
 const UCloudUpdateSettings* UCloudUpdateSettings::Get()

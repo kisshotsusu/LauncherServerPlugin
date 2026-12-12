@@ -16,7 +16,12 @@
 			"Name": "CloudUpdate",
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
-            "PlatformAllowList": ["Win64", "Android", "IOS"]
+			"PlatformAllowList": ["Win64", "Android", "IOS"]
+		},
+		{
+			"Name": "CloudUpdateEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
 		}
 	],
 	"Plugins": [

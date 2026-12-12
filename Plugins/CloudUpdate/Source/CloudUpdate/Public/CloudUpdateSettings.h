@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
 #include "Engine/GameInstance.h"
+#include "CloudShaderPrecacheManifest.h"
 #include "CloudUpdateSettings.generated.h"
 
 /** 随所有 HTTP 请求附加的自定义请求头（键值对） */
@@ -166,6 +167,22 @@ public:
 	/** 指定使用的二进制补丁特性名（对应 HDiffPatchUE 注册名）；留空自动选第一个可用特性 */
 	UPROPERTY(EditAnywhere, config, Category = "行为", meta = (DisplayName = "二进制补丁特性名（可选）"))
 	FString BinaryPatchFeatureName;
+
+	/** 是否在资源下载/校验完成后执行着色器预编译 */
+	UPROPERTY(EditAnywhere, config, Category = "着色器预编译", meta = (DisplayName = "启用启动期着色器预编译"))
+	bool bEnableShaderPrecompile;
+
+	/** 由编辑器着色器收集工具生成的预编译清单资产（软引用，不强制打入 bootstrap） */
+	UPROPERTY(EditAnywhere, config, Category = "着色器预编译", meta = (DisplayName = "着色器预编译清单资产"))
+	TSoftObjectPtr<UCloudShaderPrecacheManifest> ShaderPrecacheManifest;
+
+	/** 每批异步加载并预编译的材质数量，越小界面越流畅，越大编译越快 */
+	UPROPERTY(EditAnywhere, config, Category = "着色器预编译", meta = (DisplayName = "每批预编译材质数", ClampMin = "1", ClampMax = "64"))
+	int32 ShaderPrecompileBatchSize;
+
+	/** 是否在编辑器 PIE 模式下跳过预编译（默认关闭以便编辑器内联调预览） */
+	UPROPERTY(EditAnywhere, config, Category = "着色器预编译", meta = (DisplayName = "编辑器模式跳过预编译"))
+	bool bSkipShaderPrecompileInEditor;
 
 	static const UCloudUpdateSettings* Get();
 };

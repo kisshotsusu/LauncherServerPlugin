@@ -19,6 +19,8 @@ public class CloudUpdate : ModuleRules
 		{
 			"Slate",
 			"SlateCore",
+			"RenderCore",
+			"RHI",
 			"EngineSettings",
 			"HTTP",
 			"Json",
